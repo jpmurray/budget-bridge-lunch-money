@@ -84,11 +84,14 @@ export function parseArguments(argv: string[]): CliOptions {
 }
 
 function displayValue(value: unknown): string {
-  return String(value)
-    .replace(/[\u0000-\u001f\u007f]/g, " ")
-    .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, 300);
+  return (
+    String(value)
+      // biome-ignore lint/suspicious/noControlCharactersInRegex: Terminal output must strip control characters.
+      .replace(/[\u0000-\u001f\u007f]/g, " ")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 300)
+  );
 }
 
 function quoted(value: unknown): string {
@@ -112,8 +115,10 @@ export function formatOperation(operation: SyncOperation): string {
 
 export function formatSummary(stats: SyncStats, dryRun = false): string {
   const prefix = dryRun ? "Dry run" : "Done";
-  return `${prefix}: ${stats.created} created, ${stats.adopted} adopted, ${stats.updated} updated, ` +
-    `${stats.deleted} deleted, ${stats.unchanged} unchanged, ${stats.categories} categories.`;
+  return (
+    `${prefix}: ${stats.created} created, ${stats.adopted} adopted, ${stats.updated} updated, ` +
+    `${stats.deleted} deleted, ${stats.unchanged} unchanged, ${stats.categories} categories.`
+  );
 }
 
 type SyncRunner = (
@@ -154,7 +159,10 @@ export async function runCli(
   const config = await deps.loadConfig(options.config);
   const state = await deps.loadState(options.state);
   const family = deps.createApi(config.familyToken);
-  const sources = config.sources.map((source) => ({ config: source, api: deps.createApi(source.token) }));
+  const sources = config.sources.map((source) => ({
+    config: source,
+    api: deps.createApi(source.token),
+  }));
   const syncOptions: SyncOptions = {
     full: options.full,
     dryRun: options.dryRun,

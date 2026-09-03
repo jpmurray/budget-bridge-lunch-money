@@ -10,7 +10,11 @@ import type { SyncState } from "../src/types.js";
 const temporaryDirectories: string[] = [];
 
 afterEach(async () => {
-  await Promise.all(temporaryDirectories.splice(0).map((directory) => rm(directory, { recursive: true, force: true })));
+  await Promise.all(
+    temporaryDirectories
+      .splice(0)
+      .map((directory) => rm(directory, { recursive: true, force: true })),
+  );
 });
 
 async function temporaryDirectory(): Promise<string> {
@@ -23,20 +27,26 @@ describe("loadConfig", () => {
   test("resolves configured environment variables", async () => {
     const directory = await temporaryDirectory();
     const path = join(directory, "config.json");
-    await writeFile(path, JSON.stringify({
-      familyTokenEnv: "LM_FAMILY_TOKEN",
-      sharedTag: "Shared",
-      sources: [{ name: "me", tokenEnv: "LM_ME_TOKEN", familyAccountId: 123 }],
-    }));
+    await writeFile(
+      path,
+      JSON.stringify({
+        familyTokenEnv: "LM_FAMILY_TOKEN",
+        sharedTag: "Shared",
+        sources: [{ name: "me", tokenEnv: "LM_ME_TOKEN", familyAccountId: 123 }],
+      }),
+    );
 
-    assert.deepEqual(await loadConfig(path, {
-      LM_FAMILY_TOKEN: "family-secret",
-      LM_ME_TOKEN: "source-secret",
-    }), {
-      familyToken: "family-secret",
-      sharedTag: "Shared",
-      sources: [{ name: "me", token: "source-secret", familyAccountId: 123 }],
-    });
+    assert.deepEqual(
+      await loadConfig(path, {
+        LM_FAMILY_TOKEN: "family-secret",
+        LM_ME_TOKEN: "source-secret",
+      }),
+      {
+        familyToken: "family-secret",
+        sharedTag: "Shared",
+        sources: [{ name: "me", token: "source-secret", familyAccountId: 123 }],
+      },
+    );
   });
 
   test("rejects invalid config and missing environment values", async () => {
@@ -50,16 +60,22 @@ describe("loadConfig", () => {
     await writeFile(path, JSON.stringify({ ...base, sources: [] }));
     await assert.rejects(loadConfig(path, {}), /at least one source/);
 
-    await writeFile(path, JSON.stringify({ ...base, sources: [{ ...base.sources[0], name: "Not valid" }] }));
+    await writeFile(
+      path,
+      JSON.stringify({ ...base, sources: [{ ...base.sources[0], name: "Not valid" }] }),
+    );
     await assert.rejects(loadConfig(path, {}), /name must match/);
 
     await writeFile(path, JSON.stringify(base));
-    await assert.rejects(loadConfig(path, { LM_FAMILY_TOKEN: "family-secret" }), (error: unknown) => {
-      const message = error instanceof Error ? error.message : String(error);
-      assert.match(message, /missing or empty/);
-      assert.doesNotMatch(message, /family-secret/);
-      return true;
-    });
+    await assert.rejects(
+      loadConfig(path, { LM_FAMILY_TOKEN: "family-secret" }),
+      (error: unknown) => {
+        const message = error instanceof Error ? error.message : String(error);
+        assert.match(message, /missing or empty/);
+        assert.doesNotMatch(message, /family-secret/);
+        return true;
+      },
+    );
   });
 });
 

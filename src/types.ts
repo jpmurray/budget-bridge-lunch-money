@@ -1,8 +1,8 @@
 import type {
-  Category as OfficialCategory,
   CreateCategoryBody,
   GetAllTransactionsParams,
   InsertTransaction,
+  Category as OfficialCategory,
   Tag as OfficialTag,
   Transaction as OfficialTransaction,
 } from "@lunch-money/lunch-money-js-v2";
@@ -53,9 +53,14 @@ export type Transaction = Pick<
   | "updated_at"
 > & { children?: Transaction[] };
 
+/** Lunch Money accepts amounts as numbers or decimal strings; writes keep exact decimal text. */
 export type TransactionWrite = Required<
-  Pick<InsertTransaction, "date" | "amount" | "currency" | "payee" | "manual_account_id" | "external_id">
-> & Pick<InsertTransaction, "notes" | "category_id" | "status">;
+  Pick<
+    InsertTransaction,
+    "date" | "amount" | "currency" | "payee" | "manual_account_id" | "external_id"
+  >
+> &
+  Pick<InsertTransaction, "notes" | "category_id" | "status">;
 
 export type CategoryWrite = CreateCategoryBody;
 export type TransactionFilters = GetAllTransactionsParams;

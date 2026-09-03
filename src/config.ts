@@ -40,7 +40,11 @@ export async function loadConfig(path: string, env: Environment = process.env): 
     if (typeof source.tokenEnv !== "string" || source.tokenEnv.trim() === "") {
       throw configError(`sources[${index}].tokenEnv must be a nonempty string`);
     }
-    if (typeof source.familyAccountId !== "number" || !Number.isSafeInteger(source.familyAccountId) || source.familyAccountId <= 0) {
+    if (
+      typeof source.familyAccountId !== "number" ||
+      !Number.isSafeInteger(source.familyAccountId) ||
+      source.familyAccountId <= 0
+    ) {
       throw configError(`sources[${index}].familyAccountId must be a positive integer`);
     }
 

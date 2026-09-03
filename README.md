@@ -39,7 +39,7 @@ Requirements: Node.js 20 or newer.
    npm start
    ```
 
-The first run performs a full import and writes `.lmshare-state.json`. Later runs ask Lunch Money only for transactions changed since the prior run. Start with a plan: `npm start -- --dry-run` (or `-n`) prints the operations without changing Family or the state file; inspect it, then run normally. Schedule `npm start` with cron, launchd, or your preferred job runner.
+The first run performs a full import and writes `.lmshare-state.json`. Later runs ask Lunch Money only for transactions changed since the prior run. The cursor is recorded from the start of each successful run with a one-second overlap, so transactions changed while a sync is running are picked up next time; stable external IDs make re-reading that small overlap safe. Start with a plan: `npm start -- --dry-run` (or `-n`) prints the operations without changing Family or the state file; inspect it, then run normally. Schedule `npm start` with cron, launchd, or your preferred job runner.
 
 Use `--verbose` only when operation-level detail is needed. It includes payees and amounts, so treat terminal logs as private financial data. The default real run prints only a summary. Writes are batched and retried by the API adapter; checkpoints are saved atomically as work completes. If a run is interrupted, rerun it to resume from the last checkpoint (a subsequent full audit can reconcile anything left over).
 
@@ -62,4 +62,5 @@ Lunch Money API deletions are permanent. Removing the tag deletes the Family cop
 ```sh
 npm test
 npm run check
+npm run format
 ```

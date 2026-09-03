@@ -1,24 +1,39 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
+import { resolve } from "node:path";
 import test from "node:test";
 import { promisify } from "node:util";
-import { resolve } from "node:path";
 
-import { conciseError, formatOperation, formatSummary, parseArguments, runCli } from "../src/cli.js";
+import {
+  conciseError,
+  formatOperation,
+  formatSummary,
+  parseArguments,
+  runCli,
+} from "../src/cli.js";
 import type { Config, LunchMoneyApi, SyncState, SyncStats } from "../src/types.js";
 
 test("parses paths and all switches", () => {
-  assert.deepEqual(parseArguments([
-    "--config", "settings/config.json", "--state", "tmp/state.json",
-    "--full", "-n", "-v", "-h",
-  ]), {
-    config: resolve("settings/config.json"),
-    state: resolve("tmp/state.json"),
-    full: true,
-    dryRun: true,
-    verbose: true,
-    help: true,
-  });
+  assert.deepEqual(
+    parseArguments([
+      "--config",
+      "settings/config.json",
+      "--state",
+      "tmp/state.json",
+      "--full",
+      "-n",
+      "-v",
+      "-h",
+    ]),
+    {
+      config: resolve("settings/config.json"),
+      state: resolve("tmp/state.json"),
+      full: true,
+      dryRun: true,
+      verbose: true,
+      help: true,
+    },
+  );
 });
 
 test("rejects unknown switches and missing option paths", () => {
@@ -28,17 +43,22 @@ test("rejects unknown switches and missing option paths", () => {
 });
 
 test("formats transaction and category operations without object dumps", () => {
-  assert.equal(formatOperation({
-    kind: "update",
-    source: "me",
-    externalId: "lmshare:10:7",
-    familyId: 42,
-    date: "2026-01-02",
-    payee: "Coffee\nShop",
-    amount: "12.30",
-  }), 'me update externalId="lmshare:10:7" familyId=42 date="2026-01-02" payee="Coffee Shop" amount="12.30"');
-  assert.equal(formatOperation({ kind: "create-category", source: "wife", category: "Bills > Rent" }),
-    'wife create-category category="Bills > Rent"');
+  assert.equal(
+    formatOperation({
+      kind: "update",
+      source: "me",
+      externalId: "lmshare:10:7",
+      familyId: 42,
+      date: "2026-01-02",
+      payee: "Coffee\nShop",
+      amount: "12.30",
+    }),
+    'me update externalId="lmshare:10:7" familyId=42 date="2026-01-02" payee="Coffee Shop" amount="12.30"',
+  );
+  assert.equal(
+    formatOperation({ kind: "create-category", source: "wife", category: "Bills > Rent" }),
+    'wife create-category category="Bills > Rent"',
+  );
 });
 
 test("dry-run prints operations and never checkpoints or saves state", async () => {
@@ -54,15 +74,31 @@ test("dry-run prints operations and never checkpoints or saves state", async () 
     };
     let saves = 0;
     let callbackWasSet = true;
-    const stats: SyncStats = { created: 1, adopted: 0, updated: 0, deleted: 0, unchanged: 0, categories: 0 };
+    const stats: SyncStats = {
+      created: 1,
+      adopted: 0,
+      updated: 0,
+      deleted: 0,
+      unchanged: 0,
+      categories: 0,
+    };
     await runCli(["--dry-run"], {
       loadConfig: async () => config,
       loadState: async () => state,
-      saveState: async () => { saves += 1; },
+      saveState: async () => {
+        saves += 1;
+      },
       createApi: () => ({}) as LunchMoneyApi,
       syncAll: async (_family, _sources, _state, options) => {
         callbackWasSet = options.onCheckpoint !== undefined;
-        options.onOperation?.({ kind: "create", source: "me", externalId: "lmshare:10:7", date: "2026-01-02", payee: "Shop", amount: 2 });
+        options.onOperation?.({
+          kind: "create",
+          source: "me",
+          externalId: "lmshare:10:7",
+          date: "2026-01-02",
+          payee: "Shop",
+          amount: 2,
+        });
         return { state, stats };
       },
     });
@@ -76,12 +112,16 @@ test("dry-run prints operations and never checkpoints or saves state", async () 
 });
 
 test("summary includes every statistic", () => {
-  assert.equal(formatSummary({ created: 1, adopted: 2, updated: 3, deleted: 4, unchanged: 5, categories: 6 }),
-    "Done: 1 created, 2 adopted, 3 updated, 4 deleted, 5 unchanged, 6 categories.");
+  assert.equal(
+    formatSummary({ created: 1, adopted: 2, updated: 3, deleted: 4, unchanged: 5, categories: 6 }),
+    "Done: 1 created, 2 adopted, 3 updated, 4 deleted, 5 unchanged, 6 categories.",
+  );
 });
 
 test("concise errors redact credentials and stack-like line breaks", () => {
-  const message = conciseError(new Error("request failed\nAuthorization: Bearer super-secret-token"));
+  const message = conciseError(
+    new Error("request failed\nAuthorization: Bearer super-secret-token"),
+  );
   assert.equal(message, "request failed Authorization: Bearer [redacted]");
   assert.doesNotMatch(message, /super-secret-token/);
 });
@@ -122,20 +162,28 @@ test("real runs persist progressive checkpoints but not a failed final state", a
     sources: [{ name: "me", token: "source-secret", familyAccountId: 7 }],
   };
   const checkpointOne: SyncState = { version: 1, sources: { "10": { links: {} } } };
-  const checkpointTwo: SyncState = { version: 1, sources: { "10": { cursor: "later", links: {} } } };
+  const checkpointTwo: SyncState = {
+    version: 1,
+    sources: { "10": { cursor: "later", links: {} } },
+  };
   const saved: SyncState[] = [];
 
-  await assert.rejects(runCli([], {
-    loadConfig: async () => config,
-    loadState: async () => state,
-    saveState: async (_path, savedState) => { saved.push(savedState); },
-    createApi: () => ({}) as LunchMoneyApi,
-    syncAll: async (_family, _sources, _state, options) => {
-      await options.onCheckpoint?.(checkpointOne);
-      await options.onCheckpoint?.(checkpointTwo);
-      throw new Error("sync stopped after checkpoint");
-    },
-  }), /sync stopped after checkpoint/);
+  await assert.rejects(
+    runCli([], {
+      loadConfig: async () => config,
+      loadState: async () => state,
+      saveState: async (_path, savedState) => {
+        saved.push(savedState);
+      },
+      createApi: () => ({}) as LunchMoneyApi,
+      syncAll: async (_family, _sources, _state, options) => {
+        await options.onCheckpoint?.(checkpointOne);
+        await options.onCheckpoint?.(checkpointTwo);
+        throw new Error("sync stopped after checkpoint");
+      },
+    }),
+    /sync stopped after checkpoint/,
+  );
 
   assert.deepEqual(saved, [checkpointOne, checkpointTwo]);
 });
