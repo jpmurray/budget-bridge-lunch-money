@@ -1,0 +1,16 @@
+{
+  "familyTokenEnv": "LM_FAMILY_TOKEN",
+  "sharedTag": "Shared",
+  "sources": [
+    {
+      "name": "me",
+      "tokenEnv": "LM_ME_TOKEN",
+      "familyAccountId": 123456
+    },
+    {
+      "name": "wife",
+      "tokenEnv": "LM_WIFE_TOKEN",
+      "familyAccountId": 789012
+    }
+  ]
+}

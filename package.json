@@ -1,0 +1,25 @@
+{
+  "name": "lunchmoney-private-shared-budget",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "lmshare": "dist/src/cli.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "tsc",
+    "check": "tsc --noEmit",
+    "start": "node dist/src/cli.js",
+    "test": "npm run build && node --test dist/test/*.test.js"
+  },
+  "dependencies": {
+    "@lunch-money/lunch-money-js-v2": "2.11.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^5.9.0"
+  }
+}
