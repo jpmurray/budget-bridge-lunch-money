@@ -39,7 +39,9 @@ Requirements: Node.js 20 or newer.
    npm start
    ```
 
-The first run performs a full import and writes `.lmshare-state.json`. Later runs ask Lunch Money only for transactions changed since the prior run. Schedule `npm start` with cron, launchd, or your preferred job runner.
+The first run performs a full import and writes `.lmshare-state.json`. Later runs ask Lunch Money only for transactions changed since the prior run. Start with a plan: `npm start -- --dry-run` (or `-n`) prints the operations without changing Family or the state file; inspect it, then run normally. Schedule `npm start` with cron, launchd, or your preferred job runner.
+
+Use `--verbose` only when operation-level detail is needed. It includes payees and amounts, so treat terminal logs as private financial data. The default real run prints only a summary. Writes are batched and retried by the API adapter; checkpoints are saved atomically as work completes. If a run is interrupted, rerun it to resume from the last checkpoint (a subsequent full audit can reconcile anything left over).
 
 Run `npm start -- --full` occasionally, and after permanently deleting a private source transaction. The API has no deletion feed, so only a full audit can discover a source transaction that has vanished entirely.
 
@@ -48,10 +50,12 @@ Run `npm start -- --full` occasionally, and after permanently deleting a private
 - Copies use `lmshare:<source-budget-account-id>:<source-transaction-id>` as their Family `external_id`. Lunch Money enforces uniqueness, so identical purchases and overlapping IDs between private budgets do not collide.
 - Only transactions in the configured Family manual accounts with that exact source-budget prefix are updated or deleted.
 - Date, amount, currency, payee, notes, review status, and category are synchronized. A shared split/group is copied as its individual child transactions, preserving the line items without recreating the grouping container.
+- Pending transactions are deliberately excluded from synchronization; wait until Lunch Money posts a transaction before tagging it `Shared`.
+- If a category name already exists at a different hierarchy in Family, the source run stops before making changes so you can resolve the ambiguity explicitly.
 - The source is authoritative. Edits made directly to imported Family copies can be overwritten.
 - Attachments, recurring links, and non-`Shared` tags are intentionally not copied.
 
-Lunch Money API deletions are permanent. Start with a developer/test budget and inspect the first run before using real data. The tool targets the current [v2 API](https://lunchmoney.dev/introduction), which Lunch Money continues to evolve.
+Lunch Money API deletions are permanent. Removing the tag deletes the Family copy; permanently deleting a source transaction is discovered only by `--full`, which scans the source and removes an orphaned copy. Run a full audit periodically and after permanent source deletion. Start with a developer/test budget and inspect a dry run before using real data. The tool targets the current [v2 API](https://lunchmoney.dev/introduction), which Lunch Money continues to evolve.
 
 ## Development
 

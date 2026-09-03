@@ -3,10 +3,13 @@ import test from "node:test";
 import { syncAll } from "../src/sync.js";
 import type {
   Category,
+  CategoryWrite,
   Id,
   LunchMoneyApi,
   SourceConfig,
+  SyncState,
   Transaction,
+  TransactionFilters,
   TransactionWrite,
 } from "../src/types.js";
 
@@ -16,7 +19,14 @@ class FakeApi implements LunchMoneyApi {
   created: TransactionWrite[] = [];
   updated: Array<{ id: Id; write: Partial<TransactionWrite> }> = [];
   deleted: Id[] = [];
-  transactionCalls: Array<Record<string, string | number | boolean> | undefined> = [];
+  transactionCalls: Array<TransactionFilters | undefined> = [];
+  createBatchSizes: number[] = [];
+  updateBatchSizes: number[] = [];
+  deleteBatchSizes: number[] = [];
+  failCreateBatch?: number;
+  failUpdateBatch?: number;
+  failDeleteBatch?: number;
+  adoptExternalIds = new Set<string>();
   constructor(
     readonly id: Id,
     public categoryData: Category[] = [],
@@ -24,17 +34,13 @@ class FakeApi implements LunchMoneyApi {
   ) {}
   async accountId() { return this.id; }
   async categories() { return this.categoryData; }
-  async createCategory(input: Record<string, unknown>) {
-    const category = { id: ++this.nextId, is_group: false, ...input } as Category;
+  async createCategory(input: CategoryWrite) {
+    const category = { id: ++this.nextId, is_group: false, group_id: null, is_income: false, exclude_from_budget: false, exclude_from_totals: false, ...input } as Category;
     this.categoryData.push(category);
     return category;
   }
-  async updateCategory(id: Id, input: Record<string, unknown>) {
-    const old = this.categoryData.find((category) => category.id === id);
-    return { ...(old ?? { id, name: "", is_group: false }), ...input } as Category;
-  }
   async tags() { return this.tagData; }
-  async transactions(filters?: Record<string, string | number | boolean>) {
+  async transactions(filters?: TransactionFilters) {
     this.transactionCalls.push(filters);
     return this.transactionsData.filter((transaction) => {
       if (this.deleted.includes(transaction.id)) return false;
@@ -44,26 +50,42 @@ class FakeApi implements LunchMoneyApi {
       return true;
     });
   }
-  async createTransaction(write: TransactionWrite) {
-    this.created.push(write);
-    const transaction = { id: ++this.nextId, updated_at: "2026-01-01T00:00:00Z", ...write } as Transaction;
-    this.transactionsData.push(transaction);
-    return transaction;
+  async createTransactions(writes: TransactionWrite[]) {
+    this.createBatchSizes.push(writes.length);
+    if (this.failCreateBatch === this.createBatchSizes.length) throw new Error("injected create failure");
+    return writes.map((write) => {
+      if (this.adoptExternalIds.has(write.external_id!)) {
+        const existing = this.transactionsData.find((item) => item.external_id === write.external_id);
+        return { externalId: write.external_id!, familyId: existing?.id ?? ++this.nextId, created: false };
+      }
+      this.created.push(write);
+      const transaction = { id: ++this.nextId, updated_at: "2026-01-01T00:00:00Z", ...write } as Transaction;
+      this.transactionsData.push(transaction);
+      return { externalId: write.external_id!, familyId: transaction.id, created: true };
+    });
   }
-  async updateTransaction(id: Id, write: Partial<TransactionWrite>) {
-    this.updated.push({ id, write });
-    const index = this.transactionsData.findIndex((transaction) => transaction.id === id);
-    const transaction = { ...this.transactionsData[index], ...write } as Transaction;
-    if (index >= 0) this.transactionsData[index] = transaction;
-    return transaction;
+  async updateTransactions(updates: Array<{ id: Id; write: TransactionWrite }>) {
+    this.updateBatchSizes.push(updates.length);
+    if (this.failUpdateBatch === this.updateBatchSizes.length) throw new Error("injected update failure");
+    for (const update of updates) {
+      this.updated.push(update);
+      const index = this.transactionsData.findIndex((transaction) => transaction.id === update.id);
+      if (index >= 0) this.transactionsData[index] = { ...this.transactionsData[index], ...update.write } as Transaction;
+    }
   }
-  async deleteTransaction(id: Id) { this.deleted.push(id); }
+  async deleteTransactions(ids: Id[]) {
+    this.deleteBatchSizes.push(ids.length);
+    if (this.failDeleteBatch === this.deleteBatchSizes.length) throw new Error("injected delete failure");
+    this.deleted.push(...ids);
+  }
 }
 
 const config = (familyAccountId: Id): SourceConfig => ({ name: "private", token: "token", familyAccountId });
 const tx = (id: Id, extra: Partial<Transaction> = {}): Transaction => ({
-  id, date: "2026-01-02", amount: "12.00", currency: "CAD", payee: "Shop", notes: "note",
-  category_id: null, tag_ids: [1], status: "reviewed", updated_at: "2026-01-02T00:00:00Z", ...extra,
+  id, date: "2026-01-02", amount: "12.00", currency: "cad", payee: "Shop", notes: "note",
+  category_id: null, manual_account_id: null, external_id: null, tag_ids: [1], is_pending: false,
+  is_split_parent: false, split_parent_id: null, is_group_parent: false, group_parent_id: null,
+  status: "reviewed", updated_at: "2026-01-02T00:00:00Z", ...extra,
 });
 const initialState = () => ({ version: 1 as const, sources: {} });
 
@@ -102,6 +124,13 @@ test("supports a configured tag and rejects Family as its own source", async () 
     syncAll(family, [{ config: config(50), api: new FakeApi(99) }], initialState()),
     /cannot also be configured/,
   );
+  await assert.rejects(
+    syncAll(family, [
+      { config: config(50), api: new FakeApi(10) },
+      { config: { ...config(60), name: "other" }, api: new FakeApi(10) },
+    ], initialState()),
+    /Duplicate source budget/,
+  );
 });
 
 test("updates a changed transaction and removes a tag incrementally", async () => {
@@ -128,7 +157,7 @@ test("full run removes a family copy whose source transaction disappeared", asyn
 });
 
 test("creates and maps a grouped category", async () => {
-  const source = new FakeApi(10, [{ id: 2, name: "Food", is_group: true, is_income: false }, { id: 3, name: "Groceries", is_group: false, group_id: 2 }]);
+  const source = new FakeApi(10, [{ id: 2, name: "Food", is_group: true, group_id: null, is_income: false, exclude_from_budget: false, exclude_from_totals: false }, { id: 3, name: "Groceries", is_group: false, group_id: 2, is_income: false, exclude_from_budget: false, exclude_from_totals: false }]);
   source.transactionsData = [tx(7, { category_id: 3 })];
   const family = new FakeApi(99);
   const result = await syncAll(family, [{ config: config(50), api: source }], initialState());
@@ -164,4 +193,115 @@ test("does not scan Family incrementally and preserves an unobserved split sibli
   assert.equal(second.stats.updated, 1);
   assert.equal(second.stats.deleted, 0);
   assert.equal(Object.keys(second.state.sources["10"]?.links ?? {}).length, 2);
+});
+
+const category = (id: Id, name: string, extra: Partial<Category> = {}): Category => ({
+  id, name, is_group: false, group_id: null, is_income: false, exclude_from_budget: false, exclude_from_totals: false, ...extra,
+});
+
+test("untagging a split parent removes inherited children while tagged children survive", async () => {
+  const source = new FakeApi(10);
+  const parent = (tag_ids: Id[], children: Transaction[], updated_at = "2026-01-02T00:00:00Z") => tx(8, { tag_ids, is_split_parent: true, updated_at, children });
+  source.transactionsData = [parent([1], [tx(9, { tag_ids: [], amount: "5.00" }), tx(10, { tag_ids: [], amount: "7.00" })])];
+  const family = new FakeApi(99);
+  const first = await syncAll(family, [{ config: config(50), api: source }], initialState(), { now: new Date("2026-01-03T00:00:00Z") });
+  assert.equal(first.stats.created, 2);
+  source.transactionsData = [parent([], [tx(9, { tag_ids: [1], amount: "5.00" }), tx(10, { tag_ids: [], amount: "7.00" })], "2026-01-03T00:00:00Z")];
+  const second = await syncAll(family, [{ config: config(50), api: source }], first.state, { now: new Date("2026-01-04T00:00:00Z") });
+  assert.equal(family.transactionCalls.length, 1);
+  assert.equal(second.stats.deleted, 1);
+  assert.deepEqual(Object.keys(second.state.sources["10"]?.links ?? {}), ["lmshare:10:9"]);
+  source.transactionsData = [parent([], [tx(9, { tag_ids: [], amount: "5.00" }), tx(10, { tag_ids: [], amount: "7.00" })], "2026-01-04T00:00:00Z")];
+  const third = await syncAll(family, [{ config: config(50), api: source }], second.state, { now: new Date("2026-01-05T00:00:00Z") });
+  assert.equal(family.transactionCalls.length, 1);
+  assert.equal(third.stats.deleted, 1);
+  assert.deepEqual(third.state.sources["10"]?.links, {});
+});
+
+test("dry run plans virtual categories without mutating API, state, or checkpoints", async () => {
+  const source = new FakeApi(10, [category(2, "Food")]); source.transactionsData = [tx(7, { category_id: 2 })];
+  const family = new FakeApi(99); const before = structuredClone(initialState()); const operations: unknown[] = []; let checkpoints = 0;
+  const result = await syncAll(family, [{ config: config(50), api: source }], before, { dryRun: true, onOperation: (operation) => operations.push(operation), onCheckpoint: async () => { checkpoints += 1; } });
+  assert.equal(result.stats.created, 1); assert.equal(result.stats.categories, 1); assert.equal(family.created.length, 0); assert.equal(family.categoryData.length, 0); assert.equal(checkpoints, 0); assert.deepEqual(result.state, before); assert.equal(operations.length, 2);
+});
+
+test("dry run shares virtual categories across sources", async () => {
+  const one = new FakeApi(10, [category(2, "Food")]); one.transactionsData = [tx(7, { category_id: 2 })];
+  const two = new FakeApi(20, [category(2, "Food")]); two.transactionsData = [tx(8, { category_id: 2 })];
+  const family = new FakeApi(99); const operations: unknown[] = [];
+  const result = await syncAll(family, [{ config: config(50), api: one }, { config: config(50), api: two }], initialState(), { dryRun: true, onOperation: (operation) => operations.push(operation) });
+  assert.equal(result.stats.categories, 1); assert.equal(result.stats.created, 2); assert.equal(operations.filter((operation) => (operation as { kind: string }).kind === "create-category").length, 1); assert.equal(family.categoryData.length, 0);
+});
+
+test("dry run virtual category IDs stay unique across three sources", async () => {
+  const one = new FakeApi(10, [category(2, "Food")]); one.transactionsData = [tx(7, { category_id: 2 })];
+  const two = new FakeApi(20, [category(2, "Travel")]); two.transactionsData = [tx(8, { category_id: 2 })];
+  const three = new FakeApi(30, [category(2, "Food")]); three.transactionsData = [tx(9, { category_id: 2 })];
+  const family = new FakeApi(99); const operations: unknown[] = [];
+  const result = await syncAll(family, [{ config: config(50), api: one }, { config: config(50), api: two }, { config: config(50), api: three }], initialState(), { dryRun: true, onOperation: (operation) => operations.push(operation) });
+  assert.equal(result.stats.categories, 2); assert.equal(result.stats.created, 3); assert.equal(operations.filter((operation) => (operation as { kind: string }).kind === "create-category").length, 2);
+});
+
+test("pending Shared transactions are excluded and include_pending is not requested", async () => {
+  const source = new FakeApi(10); source.transactionsData = [tx(7, { is_pending: true }), tx(8, { is_split_parent: true, children: [tx(9, { is_pending: true, tag_ids: [1] }), tx(10, { amount: "2.00", tag_ids: [] })] })]; const family = new FakeApi(99);
+  const result = await syncAll(family, [{ config: config(50), api: source }], initialState());
+  assert.equal(result.stats.created, 1); assert.equal(family.created[0]?.external_id, "lmshare:10:10"); assert.equal(source.transactionCalls[0]?.include_pending, undefined);
+});
+
+test("category conflict preflight occurs before any mutation", async () => {
+  const source = new FakeApi(10, [category(2, "Food")]); source.transactionsData = [tx(7, { category_id: 2 })];
+  const family = new FakeApi(99, [category(3, "Food", { is_group: true })]);
+  await assert.rejects(syncAll(family, [{ config: { ...config(50), name: "groceries" }, api: source }], initialState()), /groceries.*Food/);
+  assert.equal(family.created.length, 0); assert.equal(family.categoryData.length, 1); assert.equal(family.createBatchSizes.length, 0);
+});
+
+test("creates transactions in batches of 100", async () => {
+  const source = new FakeApi(10); source.transactionsData = Array.from({ length: 201 }, (_, index) => tx(index + 1)); const family = new FakeApi(99);
+  const result = await syncAll(family, [{ config: config(50), api: source }], initialState());
+  assert.deepEqual(family.createBatchSizes, [100, 100, 1]); assert.equal(result.stats.created, 201);
+});
+
+test("adopts duplicate create outcomes and records the link", async () => {
+  const source = new FakeApi(10); source.transactionsData = [tx(7)]; const family = new FakeApi(99);
+  const existing = tx(700, { external_id: "lmshare:10:7", manual_account_id: 50 }); family.transactionsData = [existing]; family.adoptExternalIds.add("lmshare:10:7");
+  const state = { version: 1 as const, sources: { "10": { cursor: "2026-01-01T00:00:00Z", links: {} } } };
+  const result = await syncAll(family, [{ config: config(50), api: source }], state);
+  assert.equal(result.stats.adopted, 1); assert.equal(result.stats.created, 0); assert.equal(result.state.sources["10"]?.links["lmshare:10:7"]?.familyId, 700);
+});
+
+test("source checkpoint survives a later source failure", async () => {
+  const one = new FakeApi(10); one.transactionsData = [tx(7)]; const two = new FakeApi(20, [], []); const family = new FakeApi(99); const checkpoints: SyncState[] = [];
+  await assert.rejects(syncAll(family, [{ config: config(50), api: one }, { config: { ...config(60), name: "second" }, api: two }], initialState(), { onCheckpoint: async (snapshot) => { checkpoints.push(snapshot); } }), /second/);
+  assert.ok(checkpoints.some((snapshot) => snapshot.sources["10"]?.cursor)); assert.equal(checkpoints.some((snapshot) => snapshot.sources["20"]?.cursor), false);
+});
+
+test("failed mutation batches do not checkpoint unapplied links", async () => {
+  const source = new FakeApi(10); source.transactionsData = Array.from({ length: 101 }, (_, index) => tx(index + 1)); const family = new FakeApi(99); family.failCreateBatch = 2; const checkpoints: SyncState[] = [];
+  await assert.rejects(syncAll(family, [{ config: config(50), api: source }], initialState(), { onCheckpoint: async (snapshot) => { checkpoints.push(snapshot); } }), /injected create/);
+  assert.equal(checkpoints.length, 1); assert.equal(Object.keys(checkpoints[0]?.sources["10"]?.links ?? {}).length, 100);
+});
+
+test("failed delete batches retain links for unapplied work", async () => {
+  const source = new FakeApi(10); source.transactionsData = Array.from({ length: 201 }, (_, index) => tx(index + 1)); const family = new FakeApi(99);
+  const first = await syncAll(family, [{ config: config(50), api: source }], initialState(), { now: new Date("2026-01-03T00:00:00Z") });
+  source.transactionsData = []; family.failDeleteBatch = 2; const checkpoints: SyncState[] = [];
+  await assert.rejects(syncAll(family, [{ config: config(50), api: source }], first.state, { full: true, onCheckpoint: async (snapshot) => { checkpoints.push(snapshot); } }), /injected delete/);
+  assert.deepEqual(family.deleteBatchSizes, [100, 100]); assert.equal(Object.keys(checkpoints.at(-1)?.sources["10"]?.links ?? {}).length, 101);
+});
+
+test("full recovery clears a local link whose Family target is already absent", async () => {
+  const source = new FakeApi(10); source.transactionsData = [tx(7)]; const family = new FakeApi(99);
+  const first = await syncAll(family, [{ config: config(50), api: source }], initialState()); family.transactionsData = []; source.transactionsData = [];
+  const result = await syncAll(family, [{ config: config(50), api: source }], first.state, { full: true });
+  assert.deepEqual(result.state.sources["10"]?.links, {}); assert.deepEqual(family.deleteBatchSizes, []);
+});
+
+test("normalizes amount, currency, and note clearing without churn", async () => {
+  const source = new FakeApi(10); source.transactionsData = [tx(7, { amount: ".50", currency: "cad", notes: "note" })]; const family = new FakeApi(99);
+  const first = await syncAll(family, [{ config: config(50), api: source }], initialState(), { now: new Date("2026-01-03T00:00:00Z") });
+  assert.equal(family.created[0]?.amount, "0.5");
+  source.transactionsData = [tx(7, { amount: "0.50", currency: "CAD" as unknown as Transaction["currency"], notes: null, updated_at: "2026-01-03T00:00:00Z" })];
+  const second = await syncAll(family, [{ config: config(50), api: source }], first.state);
+  assert.equal(second.stats.updated, 1); assert.equal(family.updated[0]?.write.notes, ""); assert.equal(family.updated[0]?.write.currency, "cad");
+  const third = await syncAll(family, [{ config: config(50), api: source }], second.state, { full: true }); assert.equal(third.stats.updated, 0); assert.equal(third.stats.unchanged, 1);
 });

@@ -1,202 +1,245 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { LunchMoneyClientAdapter, type LunchMoneyClientLike } from "../src/api.js";
-import type { Category, Transaction, TransactionWrite } from "../src/types.js";
+import { LunchMoneyClientAdapter, retryingFetch, type LunchMoneyClientLike } from "../src/api.js";
+import type { Category, Transaction, TransactionUpdate, TransactionWrite } from "../src/types.js";
 
-const transaction = (id: number): Transaction => ({
+const category = (id: number, child = false): Category => ({
+  id, name: child ? "Child" : "Groceries", is_group: !child, group_id: child ? 7 : null,
+  is_income: false, exclude_from_budget: false, exclude_from_totals: false,
+  ...(child ? {} : { children: [{
+    id: 8,
+    name: "Child",
+    is_group: false,
+    group_id: id,
+    is_income: false,
+    exclude_from_budget: false,
+    exclude_from_totals: false,
+  }] }),
+});
+
+const transaction = (id: number, externalId: string | null = `external-${id}`): Transaction => ({
   id,
   date: "2026-01-02",
   amount: "12.3400",
   currency: "usd",
   payee: `Payee ${id}`,
+  notes: null,
+  category_id: null,
+  tag_ids: [3],
+  manual_account_id: 42,
+  external_id: externalId,
+  status: "reviewed",
+  is_pending: false,
+  is_split_parent: false,
+  split_parent_id: null,
+  is_group_parent: false,
+  group_parent_id: null,
   updated_at: "2026-01-02T00:00:00.000Z",
 });
 
-const category: Category = {
-  id: 7,
-  name: "Groceries",
-  is_group: false,
-};
-
-const createInput: TransactionWrite = {
+const write = (externalId: string): TransactionWrite => ({
   date: "2026-01-02",
   amount: 12.34,
   currency: "usd",
   payee: "Groceries",
   manual_account_id: 42,
-  external_id: "receipt-1",
-};
-
-test("accountId, categories, tags, and category writes delegate to the SDK", async () => {
-  const calls: string[] = [];
-  const fake: LunchMoneyClientLike = {
-    user: {
-      async getMe() {
-        calls.push("me");
-        return { account_id: 123 };
-      },
-    },
-    categories: {
-      async getAll() {
-        calls.push("categories.getAll");
-        return [category];
-      },
-      async create(data) {
-        calls.push(`categories.create:${data.name}`);
-        return { ...category, id: 8 };
-      },
-      async update(id, data) {
-        calls.push(`categories.update:${id}:${data.name}`);
-        return { ...category, id, name: String(data.name) };
-      },
-    },
-    tags: {
-      async getAll() {
-        calls.push("tags.getAll");
-        return [{ id: 3, name: "Shared", archived_at: null }];
-      },
-    },
-    transactions: {
-      async getAll() {
-        return { transactions: [], hasMore: false };
-      },
-      async create() {
-        return { transactions: [], skipped_duplicates: [] };
-      },
-      async update() {
-        return transaction(1);
-      },
-      async delete() {
-        return undefined;
-      },
-    },
-  };
-
-  const api = new LunchMoneyClientAdapter("unused-token", fake);
-  assert.equal(await api.accountId(), 123);
-  assert.deepEqual(await api.categories(), [category]);
-  assert.deepEqual(await api.tags(), [{ id: 3, name: "Shared", archived_at: null }]);
-  assert.deepEqual(await api.createCategory({ name: "New" }), { ...category, id: 8 });
-  assert.deepEqual(await api.updateCategory(8, { name: "Updated" }), {
-    ...category,
-    id: 8,
-    name: "Updated",
-  });
-  assert.deepEqual(calls, [
-    "me",
-    "categories.getAll",
-    "tags.getAll",
-    "categories.create:New",
-    "categories.update:8:Updated",
-  ]);
+  external_id: externalId,
 });
 
-test("transactions paginates with a 2,000-item page size and preserves filters", async () => {
+function fakeClient(overrides: Partial<LunchMoneyClientLike> = {}): LunchMoneyClientLike {
+  return {
+    user: { async getMe() { return { account_id: 123 }; } },
+    categories: {
+      async getAll() { return [category(7)]; },
+      async create() { return category(8, true); },
+    },
+    tags: { async getAll() { return [{ id: 3, name: "Shared", archived_at: null }]; } },
+    transactions: {
+      async getAll() { return { transactions: [], hasMore: false }; },
+      async create() { return { transactions: [], skipped_duplicates: [] }; },
+      async updateMany() { return { transactions: [] }; },
+      async deleteMany() { return undefined; },
+    },
+    ...overrides,
+  };
+}
+
+test("converts categories, nested children, transactions, and tags to narrow objects", async () => {
+  const api = new LunchMoneyClientAdapter("unused", fakeClient({
+    transactions: {
+      async getAll() { return { transactions: [transaction(1)], hasMore: false }; },
+      async create() { return { transactions: [], skipped_duplicates: [] }; },
+      async updateMany() { return { transactions: [] }; },
+      async deleteMany() { return undefined; },
+    },
+  }));
+  assert.equal(await api.accountId(), 123);
+  assert.deepEqual(await api.categories(), [{
+    id: 7, name: "Groceries", is_group: true, group_id: null, is_income: false,
+    exclude_from_budget: false, exclude_from_totals: false,
+    children: [{
+      id: 8, name: "Child", is_group: false, group_id: 7, is_income: false,
+      exclude_from_budget: false, exclude_from_totals: false,
+    }],
+  }]);
+  const expectedTransactions: Transaction[] = [{
+    id: 1, date: "2026-01-02", amount: "12.3400", currency: "usd", payee: "Payee 1", notes: null,
+    category_id: null, tag_ids: [3], manual_account_id: 42, external_id: "external-1", status: "reviewed",
+    is_pending: false, is_split_parent: false, split_parent_id: null, is_group_parent: false,
+    group_parent_id: null, updated_at: "2026-01-02T00:00:00.000Z",
+  }];
+  assert.deepEqual(await api.transactions(), expectedTransactions);
+  assert.deepEqual(await api.tags(), [{ id: 3, name: "Shared", archived_at: null }]);
+  assert.deepEqual(await api.createCategory({ name: "New" }), {
+    id: 8, name: "Child", is_group: false, group_id: 7, is_income: false,
+    exclude_from_budget: false, exclude_from_totals: false,
+  });
+});
+
+test("paginates transactions with the SDK page size and preserves filters", async () => {
+  const requests: unknown[] = [];
   const pages = [
     { transactions: [transaction(1)], hasMore: true },
     { transactions: [transaction(2)], hasMore: false },
   ];
-  const requests: Array<Record<string, string | number | boolean>> = [];
-  const fake: LunchMoneyClientLike = {
-    user: { async getMe() { return { account_id: 1 }; } },
-    categories: {
-      async getAll() { return []; },
-      async create() { return category; },
-      async update() { return category; },
-    },
-    tags: { async getAll() { return []; } },
+  const api = new LunchMoneyClientAdapter("unused", fakeClient({
     transactions: {
-      async getAll(params) {
-        requests.push({ ...(params ?? {}) });
-        const page = pages.shift();
-        assert.ok(page);
-        return page;
-      },
+      async getAll(params) { requests.push(params); return pages.shift()!; },
       async create() { return { transactions: [], skipped_duplicates: [] }; },
-      async update() { return transaction(1); },
-      async delete() { return undefined; },
+      async updateMany() { return { transactions: [] }; },
+      async deleteMany() { return undefined; },
     },
-  };
-
-  const api = new LunchMoneyClientAdapter("unused-token", fake);
-  assert.deepEqual(await api.transactions({ manual_account_id: 42, include_pending: true }), [
-    transaction(1),
-    transaction(2),
-  ]);
+  }));
+  const result = await api.transactions({ manual_account_id: 42, include_pending: true });
+  assert.deepEqual(result.map((item) => item.id), [1, 2]);
   assert.deepEqual(requests, [
     { manual_account_id: 42, include_pending: true, limit: 2000, offset: 0 },
     { manual_account_id: 42, include_pending: true, limit: 2000, offset: 2000 },
   ]);
 });
 
-test("transaction create, update, and delete delegate to the SDK", async () => {
-  const calls: Array<{ operation: string; value: unknown }> = [];
-  const created = transaction(10);
-  const updated = transaction(11);
-  const fake: LunchMoneyClientLike = {
-    user: { async getMe() { return { account_id: 1 }; } },
-    categories: {
-      async getAll() { return []; },
-      async create() { return category; },
-      async update() { return category; },
-    },
-    tags: { async getAll() { return []; } },
+test("creates a batch and returns outcomes in request order, adopting duplicate IDs", async () => {
+  let requestBody: unknown;
+  const api = new LunchMoneyClientAdapter("unused", fakeClient({
     transactions: {
       async getAll() { return { transactions: [], hasMore: false }; },
       async create(data) {
-        calls.push({ operation: "create", value: data });
-        return { transactions: [created], skipped_duplicates: [] };
+        requestBody = data;
+        return {
+          transactions: [transaction(10, "c"), transaction(11, "a")],
+          skipped_duplicates: [{ reason: "duplicate_external_id", request_transactions_index: 1, existing_transaction_id: 99 }],
+        };
       },
-      async update(id, data) {
-        calls.push({ operation: "update", value: { id, data } });
-        return updated;
-      },
-      async delete(id) {
-        calls.push({ operation: "delete", value: id });
-      },
+      async updateMany() { return { transactions: [] }; },
+      async deleteMany() { return undefined; },
     },
-  };
+  }));
+  const writes = [write("a"), write("b"), write("c")];
+  const outcomes = await api.createTransactions(writes);
+  assert.deepEqual(outcomes, [
+    { externalId: "a", familyId: 11, created: true },
+    { externalId: "b", familyId: 99, created: false },
+    { externalId: "c", familyId: 10, created: true },
+  ]);
+  assert.ok(outcomes.every((outcome) => outcome.familyId !== 42));
+  assert.deepEqual(requestBody, { transactions: writes });
+});
 
-  const api = new LunchMoneyClientAdapter("unused-token", fake);
-  assert.deepEqual(await api.createTransaction(createInput), created);
-  assert.deepEqual(await api.updateTransaction(10, { notes: "Updated" }), updated);
-  await api.deleteTransaction(10);
+test("rejects an uncorrelated create response and a skipped duplicate without an ID", async () => {
+  const uncorrelated = new LunchMoneyClientAdapter("unused", fakeClient({
+    transactions: {
+      async getAll() { return { transactions: [], hasMore: false }; },
+      async create() { return { transactions: [transaction(1, "other")], skipped_duplicates: [] }; },
+      async updateMany() { return { transactions: [] }; },
+      async deleteMany() { return undefined; },
+    },
+  }));
+  await assert.rejects(uncorrelated.createTransactions([write("wanted")]), /correlate/i);
+
+  const missingId = new LunchMoneyClientAdapter("unused", fakeClient({
+    transactions: {
+      async getAll() { return { transactions: [], hasMore: false }; },
+      async create() { return { transactions: [], skipped_duplicates: [{ reason: "duplicate_external_id", request_transactions_index: 0 }] }; },
+      async updateMany() { return { transactions: [] }; },
+      async deleteMany() { return undefined; },
+    },
+  }));
+  await assert.rejects(missingId.createTransactions([write("wanted")]), /existing transaction ID/i);
+});
+
+test("updates and deletes transactions in one official batch call each", async () => {
+  const calls: unknown[] = [];
+  const api = new LunchMoneyClientAdapter("unused", fakeClient({
+    transactions: {
+      async getAll() { return { transactions: [], hasMore: false }; },
+      async create() { return { transactions: [], skipped_duplicates: [] }; },
+      async updateMany(data) { calls.push({ update: data }); return { transactions: [] }; },
+      async deleteMany(data) { calls.push({ delete: data }); },
+    },
+  }));
+  const updates: TransactionUpdate[] = [{ id: 7, write: write("a") }];
+  await api.updateTransactions(updates);
+  await api.deleteTransactions([7, 8]);
   assert.deepEqual(calls, [
-    { operation: "create", value: { transactions: [createInput] } },
-    { operation: "update", value: { id: 10, data: { notes: "Updated" } } },
-    { operation: "delete", value: 10 },
+    { update: { transactions: [{ id: 7, ...write("a") }] } },
+    { delete: { ids: [7, 8] } },
   ]);
 });
 
-test("createTransaction reports duplicate-skipped inserts instead of inventing an ID", async () => {
-  const fake: LunchMoneyClientLike = {
-    user: { async getMe() { return { account_id: 1 }; } },
-    categories: {
-      async getAll() { return []; },
-      async create() { return category; },
-      async update() { return category; },
-    },
-    tags: { async getAll() { return []; } },
-    transactions: {
-      async getAll() { return { transactions: [], hasMore: false }; },
-      async create() {
-        return {
-          transactions: [],
-          skipped_duplicates: [{ existing_transaction_id: 99, reason: "duplicate_external_id" }],
-        };
-      },
-      async update() { return transaction(1); },
-      async delete() { return undefined; },
-    },
-  };
+test("retryingFetch honors Retry-After and retries 5xx/network failures", async () => {
+  const originalFetch = globalThis.fetch;
+  const attempts: string[] = [];
+  const delays: number[] = [];
+  try {
+    globalThis.fetch = async (request) => {
+      if (!(request instanceof Request)) throw new Error("expected Request");
+      attempts.push(await request.text());
+      if (attempts.length === 1) return new Response("busy", { status: 429, headers: { "Retry-After": "2" } });
+      if (attempts.length === 2) return new Response("down", { status: 503 });
+      return new Response("ok", { status: 200 });
+    };
+    const response = await retryingFetch(new Request("https://example.test", { method: "POST", body: "payload" }), {
+      sleep: async (milliseconds) => { delays.push(milliseconds); },
+    });
+    assert.equal(response.status, 200);
+    assert.deepEqual(attempts, ["payload", "payload", "payload"]);
+    assert.deepEqual(delays, [2000, 200]);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 
-  const api = new LunchMoneyClientAdapter("unused-token", fake);
-  await assert.rejects(
-    api.createTransaction(createInput),
-    (error: unknown) =>
-      error instanceof Error &&
-      error.message.includes("duplicate") &&
-      error.message.includes("--full"),
-  );
+  const networkDelays: number[] = [];
+  let networkAttempts = 0;
+  try {
+    globalThis.fetch = async () => {
+      networkAttempts += 1;
+      if (networkAttempts < 3) throw new Error("network down");
+      return new Response("ok", { status: 200 });
+    };
+    await retryingFetch(new Request("https://example.test"), { sleep: async (ms) => { networkDelays.push(ms); } });
+    assert.equal(networkAttempts, 3);
+    assert.deepEqual(networkDelays, [100, 200]);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("retryingFetch does not retry other 4xx responses or AbortError", async () => {
+  const originalFetch = globalThis.fetch;
+  let attempts = 0;
+  const delays: number[] = [];
+  try {
+    globalThis.fetch = async () => { attempts += 1; return new Response("bad", { status: 400 }); };
+    assert.equal((await retryingFetch(new Request("https://example.test"), { sleep: async (ms) => { delays.push(ms); } })).status, 400);
+    assert.equal(attempts, 1);
+
+    attempts = 0;
+    globalThis.fetch = async () => { attempts += 1; throw new DOMException("cancelled", "AbortError"); };
+    await assert.rejects(retryingFetch(new Request("https://example.test"), { sleep: async (ms) => { delays.push(ms); } }), { name: "AbortError" });
+    assert.equal(attempts, 1);
+    assert.deepEqual(delays, []);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });
