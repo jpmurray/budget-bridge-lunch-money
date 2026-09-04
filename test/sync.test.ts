@@ -20,6 +20,7 @@ class FakeApi implements LunchMoneyApi {
   updated: Array<{ id: Id; write: Partial<TransactionWrite> }> = [];
   deleted: Id[] = [];
   transactionCalls: Array<TransactionFilters | undefined> = [];
+  transactionLookups: Id[] = [];
   createBatchSizes: number[] = [];
   updateBatchSizes: number[] = [];
   deleteBatchSizes: number[] = [];
@@ -75,6 +76,12 @@ class FakeApi implements LunchMoneyApi {
         return false;
       return true;
     });
+  }
+  async transaction(id: Id) {
+    this.transactionLookups.push(id);
+    return this.transactionsData.find(
+      (transaction) => transaction.id === id && !this.deleted.includes(transaction.id),
+    );
   }
   async createTransactions(writes: TransactionWrite[]) {
     this.createBatchSizes.push(writes.length);
@@ -263,6 +270,92 @@ test("full run removes a family copy whose source transaction disappeared", asyn
   );
 });
 
+test("never mutates a linked Family transaction after ownership changes", async () => {
+  for (const full of [false, true]) {
+    for (const changedField of ["external_id", "manual_account_id"] as const) {
+      const source = new FakeApi(10);
+      source.transactionsData = [tx(7)];
+      const family = new FakeApi(99);
+      const first = await syncAll(family, [{ config: config(50), api: source }], initialState(), {
+        now: new Date("2026-01-03T00:00:00Z"),
+      });
+      const target = family.transactionsData[0];
+      assert.ok(target);
+      if (changedField === "external_id") target.external_id = "user-owned";
+      else target.manual_account_id = 999;
+      source.transactionsData = [tx(7, { amount: "13.00", updated_at: "2026-01-03T00:00:00Z" })];
+      const result = await syncAll(family, [{ config: config(50), api: source }], first.state, {
+        full,
+        now: new Date("2026-01-04T00:00:00Z"),
+      });
+      assert.equal(family.updated.length, 0);
+      assert.equal(family.deleted.length, 0);
+      assert.equal(target.amount, "12");
+      assert.equal(result.stats.created, 1, `${full ? "full" : "incremental"}/${changedField}`);
+    }
+  }
+});
+
+test("never deletes a linked Family transaction after ownership changes", async () => {
+  for (const full of [false, true]) {
+    for (const changedField of ["external_id", "manual_account_id"] as const) {
+      const source = new FakeApi(10);
+      source.transactionsData = [tx(7)];
+      const family = new FakeApi(99);
+      const first = await syncAll(family, [{ config: config(50), api: source }], initialState(), {
+        now: new Date("2026-01-03T00:00:00Z"),
+      });
+      const target = family.transactionsData[0];
+      assert.ok(target);
+      if (changedField === "external_id") target.external_id = "user-owned";
+      else target.manual_account_id = 999;
+      source.transactionsData = [tx(7, { tag_ids: [], updated_at: "2026-01-03T00:00:00Z" })];
+      const result = await syncAll(family, [{ config: config(50), api: source }], first.state, {
+        full,
+        now: new Date("2026-01-04T00:00:00Z"),
+      });
+      assert.equal(result.stats.deleted, 0);
+      assert.equal(family.deleted.length, 0);
+      assert.equal(family.transactionsData.includes(target), true);
+    }
+  }
+});
+
+test("regrouping and ungrouping preserve one copy and update its root link", async () => {
+  const source = new FakeApi(10);
+  source.transactionsData = [tx(7)];
+  const family = new FakeApi(99);
+  const first = await syncAll(family, [{ config: config(50), api: source }], initialState());
+  source.transactionsData = [
+    tx(8, {
+      tag_ids: [1],
+      is_group_parent: true,
+      children: [tx(7, { tag_ids: [], group_parent_id: 8 })],
+    }),
+    tx(7, { tag_ids: [], group_parent_id: 8 }),
+  ];
+  const grouped = await syncAll(family, [{ config: config(50), api: source }], first.state, {
+    full: true,
+  });
+  assert.equal(grouped.stats.deleted, 0);
+  assert.equal(
+    family.transactionsData.filter((item) => !family.deleted.includes(item.id)).length,
+    1,
+  );
+  assert.equal(grouped.state.sources["10"]?.links["lmbridge:10:7"]?.rootId, 8);
+
+  source.transactionsData = [tx(7)];
+  const ungrouped = await syncAll(family, [{ config: config(50), api: source }], grouped.state, {
+    full: true,
+  });
+  assert.equal(ungrouped.stats.deleted, 0);
+  assert.equal(
+    family.transactionsData.filter((item) => !family.deleted.includes(item.id)).length,
+    1,
+  );
+  assert.equal(ungrouped.state.sources["10"]?.links["lmbridge:10:7"]?.rootId, 7);
+});
+
 test("creates and maps a grouped category", async () => {
   const source = new FakeApi(10, [
     {
@@ -346,6 +439,89 @@ test("does not scan Family incrementally and preserves an unobserved split sibli
   assert.equal(second.stats.updated, 1);
   assert.equal(second.stats.deleted, 0);
   assert.equal(Object.keys(second.state.sources["10"]?.links ?? {}).length, 2);
+});
+
+test("hydrates a tagged split parent for an untagged changed child without scanning siblings", async () => {
+  const source = new FakeApi(10);
+  source.transactionsData = [
+    tx(8, {
+      tag_ids: [1],
+      is_split_parent: true,
+      children: [tx(9, { tag_ids: [], amount: "5.00" }), tx(10, { tag_ids: [], amount: "7.00" })],
+    }),
+  ];
+  const family = new FakeApi(99);
+  const first = await syncAll(family, [{ config: config(50), api: source }], initialState(), {
+    now: new Date("2026-01-03T00:00:00Z"),
+  });
+  assert.equal(first.stats.created, 2);
+
+  source.transactionsData = [
+    tx(8, { tag_ids: [1], is_split_parent: true }),
+    tx(9, {
+      tag_ids: [],
+      split_parent_id: 8,
+      amount: "6.00",
+      updated_at: "2026-01-03T00:00:00Z",
+    }),
+    tx(10, { tag_ids: [], split_parent_id: 8, amount: "7.00" }),
+  ];
+  const second = await syncAll(family, [{ config: config(50), api: source }], first.state, {
+    now: new Date("2026-01-04T00:00:00Z"),
+  });
+
+  assert.deepEqual(source.transactionLookups, [8]);
+  assert.equal(second.stats.updated, 1);
+  assert.equal(second.stats.deleted, 0);
+  assert.deepEqual(Object.keys(second.state.sources["10"]?.links ?? {}).sort(), [
+    "lmbridge:10:10",
+    "lmbridge:10:9",
+  ]);
+  assert.equal(
+    family.transactionsData.find((item) => item.external_id === "lmbridge:10:10")?.amount,
+    "7",
+  );
+});
+
+test("hydrates a tagged group parent for an untagged changed child", async () => {
+  const source = new FakeApi(10);
+  source.transactionsData = [
+    tx(18, {
+      tag_ids: [1],
+      is_group_parent: true,
+      children: [
+        tx(19, { tag_ids: [], group_parent_id: 18, amount: "5.00" }),
+        tx(20, { tag_ids: [], group_parent_id: 18, amount: "7.00" }),
+      ],
+    }),
+  ];
+  const family = new FakeApi(99);
+  const first = await syncAll(family, [{ config: config(50), api: source }], initialState(), {
+    now: new Date("2026-01-03T00:00:00Z"),
+  });
+  assert.equal(first.stats.created, 2);
+
+  source.transactionsData = [
+    tx(18, { tag_ids: [1], is_group_parent: true }),
+    tx(19, {
+      tag_ids: [],
+      group_parent_id: 18,
+      amount: "6.00",
+      updated_at: "2026-01-03T00:00:00Z",
+    }),
+    tx(20, { tag_ids: [], group_parent_id: 18, amount: "7.00" }),
+  ];
+  const second = await syncAll(family, [{ config: config(50), api: source }], first.state, {
+    now: new Date("2026-01-04T00:00:00Z"),
+  });
+
+  assert.deepEqual(source.transactionLookups, [18]);
+  assert.equal(second.stats.updated, 1);
+  assert.equal(second.stats.deleted, 0);
+  assert.equal(
+    family.transactionsData.find((item) => item.external_id === "lmbridge:10:20")?.amount,
+    "7",
+  );
 });
 
 const category = (id: Id, name: string, extra: Partial<Category> = {}): Category => ({
@@ -536,6 +712,107 @@ test("adopts duplicate create outcomes and records the link", async () => {
   assert.equal(result.stats.adopted, 1);
   assert.equal(result.stats.created, 0);
   assert.equal(result.state.sources["10"]?.links["lmbridge:10:7"]?.familyId, 700);
+});
+
+test("reconciles a stale adopted copy before recording the link", async () => {
+  const source = new FakeApi(10);
+  source.transactionsData = [
+    tx(7, { amount: "13.00", payee: "New Shop", notes: null, updated_at: "2026-01-02T00:00:00Z" }),
+  ];
+  const family = new FakeApi(99);
+  family.transactionsData = [
+    tx(700, {
+      external_id: "lmbridge:10:7",
+      manual_account_id: 50,
+      amount: "12.00",
+      payee: "Old Shop",
+      notes: "old note",
+    }),
+  ];
+  family.adoptExternalIds.add("lmbridge:10:7");
+  const state = {
+    version: 1 as const,
+    sources: { "10": { cursor: "2026-01-01T00:00:00Z", links: {} } },
+  };
+
+  const result = await syncAll(family, [{ config: config(50), api: source }], state);
+
+  assert.deepEqual(family.transactionLookups, [700]);
+  assert.deepEqual(family.updateBatchSizes, [1]);
+  assert.equal(family.updated.length, 1);
+  assert.equal(family.updated[0]?.write.amount, "13");
+  assert.equal(family.transactionsData[0]?.payee, "New Shop");
+  assert.equal(result.stats.adopted, 1);
+  assert.equal(result.stats.updated, 0);
+  assert.equal(result.state.sources["10"]?.links["lmbridge:10:7"]?.familyId, 700);
+});
+
+test("never links or modifies an adopted transaction outside the configured account", async () => {
+  const source = new FakeApi(10);
+  source.transactionsData = [tx(7)];
+  const family = new FakeApi(99);
+  const foreign = tx(700, {
+    external_id: "lmbridge:10:7",
+    manual_account_id: 999,
+    amount: "99.00",
+  });
+  family.transactionsData = [foreign];
+  family.adoptExternalIds.add("lmbridge:10:7");
+  const state = {
+    version: 1 as const,
+    sources: { "10": { cursor: "2026-01-01T00:00:00Z", links: {} } },
+  };
+  const checkpoints: SyncState[] = [];
+
+  await assert.rejects(
+    syncAll(family, [{ config: config(50), api: source }], state, {
+      onCheckpoint: async (snapshot) => {
+        checkpoints.push(snapshot);
+      },
+    }),
+    /cannot adopt.*not owned/i,
+  );
+
+  assert.deepEqual(family.transactionLookups, [700]);
+  assert.equal(family.updated.length, 0);
+  assert.equal(foreign.amount, "99.00");
+  assert.deepEqual(state.sources["10"]?.links, {});
+  assert.equal(checkpoints.length, 0);
+});
+
+test("failed adopted reconciliation leaves the cursor and link retryable", async () => {
+  const source = new FakeApi(10);
+  source.transactionsData = [tx(7, { amount: "13.00", updated_at: "2026-01-02T00:00:00Z" })];
+  const family = new FakeApi(99);
+  family.transactionsData = [
+    tx(700, { external_id: "lmbridge:10:7", manual_account_id: 50, amount: "12.00" }),
+  ];
+  family.adoptExternalIds.add("lmbridge:10:7");
+  family.failUpdateBatch = 1;
+  const state = {
+    version: 1 as const,
+    sources: { "10": { cursor: "2026-01-01T00:00:00Z", links: {} } },
+  };
+  const checkpoints: SyncState[] = [];
+
+  await assert.rejects(
+    syncAll(family, [{ config: config(50), api: source }], state, {
+      onCheckpoint: async (snapshot) => {
+        checkpoints.push(snapshot);
+      },
+    }),
+    /injected update/i,
+  );
+  assert.deepEqual(state.sources["10"], {
+    cursor: "2026-01-01T00:00:00Z",
+    links: {},
+  });
+  assert.equal(checkpoints.length, 0);
+
+  delete family.failUpdateBatch;
+  const retry = await syncAll(family, [{ config: config(50), api: source }], state);
+  assert.equal(retry.stats.adopted, 1);
+  assert.equal(retry.state.sources["10"]?.links["lmbridge:10:7"]?.familyId, 700);
 });
 
 test("source checkpoint survives a later source failure", async () => {

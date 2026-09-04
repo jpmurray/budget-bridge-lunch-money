@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { LunchMoneyError } from "@lunch-money/lunch-money-js-v2";
 
 import { LunchMoneyClientAdapter, type LunchMoneyClientLike, retryingFetch } from "../src/api.js";
 import type { Category, Transaction, TransactionUpdate, TransactionWrite } from "../src/types.js";
@@ -210,6 +211,59 @@ test("paginates transactions with the SDK page size and preserves filters", asyn
     { manual_account_id: 42, include_pending: true, limit: 2000, offset: 0 },
     { manual_account_id: 42, include_pending: true, limit: 2000, offset: 2000 },
   ]);
+});
+
+test("fetches a transaction by ID and maps a Family 404 to undefined", async () => {
+  const lookedUp: number[] = [];
+  const api = new LunchMoneyClientAdapter(
+    "unused",
+    fakeClient({
+      transactions: {
+        async getAll() {
+          return { transactions: [], hasMore: false };
+        },
+        async get(id) {
+          lookedUp.push(id);
+          return transaction(id);
+        },
+        async create() {
+          return { transactions: [], skipped_duplicates: [] };
+        },
+        async updateMany() {
+          return { transactions: [] };
+        },
+        async deleteMany() {
+          return undefined;
+        },
+      },
+    }),
+  );
+  assert.deepEqual(await api.transaction(17), transaction(17));
+  assert.deepEqual(lookedUp, [17]);
+
+  const missing = new LunchMoneyClientAdapter(
+    "unused",
+    fakeClient({
+      transactions: {
+        async getAll() {
+          return { transactions: [], hasMore: false };
+        },
+        async get() {
+          throw new LunchMoneyError("not found", 404);
+        },
+        async create() {
+          return { transactions: [], skipped_duplicates: [] };
+        },
+        async updateMany() {
+          return { transactions: [] };
+        },
+        async deleteMany() {
+          return undefined;
+        },
+      },
+    }),
+  );
+  assert.equal(await missing.transaction(404), undefined);
 });
 
 test("creates a batch and returns outcomes in request order, adopting duplicate IDs", async () => {

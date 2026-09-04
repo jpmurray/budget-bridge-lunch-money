@@ -5,6 +5,7 @@ import {
   type GetAllCategoriesParams,
   type GetAllTransactionsParams,
   LunchMoneyClient,
+  LunchMoneyError,
   type Tag as OfficialTag,
   type Transaction as OfficialTransaction,
   type SkippedExistingExternalId,
@@ -36,6 +37,7 @@ export interface LunchMoneyClientLike {
     getAll(
       params?: GetAllTransactionsParams,
     ): Promise<{ transactions: Transaction[]; hasMore: boolean }>;
+    get?(id: number): Promise<Transaction>;
     create(data: CreateTransactionsBody): Promise<CreateResponse>;
     updateMany(data: UpdateTransactionsBody): Promise<unknown>;
     deleteMany(data: DeleteTransactionsBody): Promise<void>;
@@ -221,6 +223,17 @@ export class LunchMoneyClientAdapter implements LunchMoneyApi {
       });
       result.push(...page.transactions);
       if (!page.hasMore) return result;
+    }
+  }
+
+  async transaction(id: Id): Promise<Transaction | undefined> {
+    if (!this.client.transactions.get)
+      throw new Error("Lunch Money client does not support fetching a transaction by ID.");
+    try {
+      return await this.client.transactions.get(id);
+    } catch (error) {
+      if (error instanceof LunchMoneyError && error.status === 404) return undefined;
+      throw error;
     }
   }
 

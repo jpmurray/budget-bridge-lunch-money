@@ -103,7 +103,9 @@ function rootsOf(transactions: Transaction[], tagId: Id): Root[] {
           tagged(parent, tagId) ? children : children.filter((item) => tagged(item, tagId)),
         ),
         observed: new Set(all.map((item) => item.id)),
-        complete: hasChildren || all.length > 1,
+        // A parent without an embedded children array does not prove that all
+        // siblings were returned.
+        complete: hasChildren,
       });
     } else {
       roots.push({
@@ -296,6 +298,16 @@ function sameWrite(transaction: Transaction, write: TransactionWrite): boolean {
     (write.status === undefined || transaction.status === write.status)
   );
 }
+function isOwnedFamilyTransaction(
+  transaction: Transaction | undefined,
+  familyAccountId: Id | null,
+  expectedExternalId: string,
+): transaction is Transaction {
+  return (
+    transaction?.manual_account_id === familyAccountId &&
+    transaction.external_id === expectedExternalId
+  );
+}
 function cloneState(state: SyncState): SyncState {
   const sources: SyncState["sources"] = {};
   for (const [key, value] of Object.entries(state.sources))
@@ -359,12 +371,21 @@ function planTransactions(
   if (full) for (const link of Object.values(links)) rootsToProcess.add(link.rootId);
   for (const rootId of rootsToProcess) {
     const desiredForRoot = desiredByRoot.get(rootId) ?? [];
-    const desiredKeys = new Set(desiredForRoot.map(([id]) => id));
     for (const [id, link] of linksByRoot.get(rootId) ?? []) {
-      if (link.rootId !== rootId || desiredKeys.has(id)) continue;
+      // A transaction may have moved to another root since the link was saved.
+      // Deletion is global, not per-root: a desired transaction must never be
+      // deleted just because its root changed.
+      if (link.rootId !== rootId || desired.has(id)) continue;
       const itemId = Number(id.slice(prefix.length));
       const root = rootInfo.get(rootId);
       if (!full && !(root?.complete || root?.observed.has(itemId))) continue;
+      if (!isOwnedFamilyTransaction(familyById.get(link.familyId), familyAccountId, id)) {
+        // A saved link is not authority to mutate a destination transaction.
+        // Forget an unowned/missing link; a desired item is recreated below,
+        // while an undesired item remains untouched.
+        delete workingLinks[id];
+        continue;
+      }
       if (deletedFamilyIds.has(link.familyId)) {
         delete workingLinks[id];
         continue;
@@ -387,9 +408,9 @@ function planTransactions(
           : (categoryBySourceId.get(item.transaction.category_id) ?? null);
       const write = writeFor(item.transaction, accountId, familyAccountId, categoryId);
       const linked = workingLinks[id];
-      const existing = full
-        ? (familyByExternal.get(id) ?? (linked ? familyById.get(linked.familyId) : undefined))
-        : undefined;
+      // Only an exact external ID in the configured account authorizes an
+      // update. Never fall back to a saved family ID here.
+      const existing = familyByExternal.get(id);
       if (existing) {
         workingLinks[id] = { familyId: existing.id, rootId };
         if (sameWrite(existing, write)) {
@@ -398,7 +419,11 @@ function planTransactions(
         } else {
           updates.push({ externalId: id, rootId, familyId: existing.id, write });
         }
-      } else if (linked && !full) {
+      } else if (
+        linked &&
+        !full &&
+        isOwnedFamilyTransaction(familyById.get(linked.familyId), familyAccountId, id)
+      ) {
         updates.push({ externalId: id, rootId, familyId: linked.familyId, write });
         workingLinks[id] = { familyId: linked.familyId, rootId };
       } else {
@@ -416,6 +441,11 @@ function planTransactions(
     }
     for (const [id, link] of Object.entries(workingLinks)) {
       if (desiredKeys.has(id)) continue;
+      if (!isOwnedFamilyTransaction(familyById.get(link.familyId), familyAccountId, id)) {
+        delete links[id];
+        delete workingLinks[id];
+        continue;
+      }
       if (
         !deletedFamilyIds.has(link.familyId) &&
         !familyByExternal.has(id) &&
@@ -444,12 +474,58 @@ async function executeTransactionPlan(
   for (const batch of chunk(plan.creates)) {
     const outcomes = await family.createTransactions(batch.map((item) => item.write));
     const byExternal = new Map(outcomes.map((outcome) => [outcome.externalId, outcome]));
+    const adopted = batch.flatMap((item) => {
+      const outcome = byExternal.get(item.externalId);
+      return outcome && !outcome.created ? [{ item, outcome }] : [];
+    });
     for (const item of batch) {
       const outcome = byExternal.get(item.externalId);
       if (!outcome)
         throw new Error(
           `Source '${sourceName}' did not return a create outcome for ${item.externalId}`,
         );
+    }
+
+    // A duplicate create outcome is only an adoption claim. Verify that the
+    // returned transaction is still ours before reconciling or persisting it.
+    // Fetch only adopted IDs; newly-created transactions are already known to
+    // have the requested fields.
+    const adoptedTransactions = await Promise.all(
+      adopted.map(async ({ item, outcome }) => ({
+        item,
+        outcome,
+        transaction: await family.transaction(outcome.familyId),
+      })),
+    );
+    const verifiedAdoptions: Array<{
+      item: (typeof adopted)[number]["item"];
+      outcome: (typeof adopted)[number]["outcome"];
+      transaction: Transaction;
+    }> = [];
+    for (const { item, outcome, transaction } of adoptedTransactions) {
+      if (!isOwnedFamilyTransaction(transaction, item.write.manual_account_id, item.externalId))
+        throw new Error(
+          `Source '${sourceName}' cannot adopt ${item.externalId}: Family transaction ${outcome.familyId} is missing or is not owned by the configured manual account`,
+        );
+      // The ownership check above also establishes that the lookup succeeded.
+      if (!transaction) throw new Error(`Family transaction ${outcome.familyId} is missing`);
+      verifiedAdoptions.push({ item, outcome, transaction });
+    }
+
+    // An adopted transaction may predate the current source copy. Reconcile
+    // it in one batch, but do not count/report a second "updated" operation:
+    // adoption remains the primary operation for this create request.
+    const staleAdoptions = verifiedAdoptions.filter(
+      ({ transaction, item }) => !sameWrite(transaction, item.write),
+    );
+    if (staleAdoptions.length > 0)
+      await family.updateTransactions(
+        staleAdoptions.map(({ item, outcome }) => ({ id: outcome.familyId, write: item.write })),
+      );
+
+    for (const item of batch) {
+      const outcome = byExternal.get(item.externalId);
+      if (!outcome) continue;
       const newLink: SyncLink = { familyId: outcome.familyId, rootId: item.rootId };
       links[item.externalId] = newLink;
       plan.workingLinks[item.externalId] = newLink;
@@ -559,10 +635,57 @@ export async function syncAll(
       source.api.transactions(filters),
       source.api.categories(),
     ]);
-    const sourceTransactions = rawTransactions.filter((transaction) => !transaction.is_pending);
+    let sourceTransactions = rawTransactions.filter((transaction) => !transaction.is_pending);
+    if (!full) {
+      const topLevelIds = new Set(sourceTransactions.map((transaction) => transaction.id));
+      const parentIds = new Set<Id>();
+      for (const transaction of sourceTransactions) {
+        if (tagged(transaction, tag.id)) continue;
+        const parentId = transaction.split_parent_id ?? transaction.group_parent_id;
+        if (parentId !== null && parentId !== undefined && !topLevelIds.has(parentId))
+          parentIds.add(parentId);
+      }
+      const hydratedParents = await Promise.all(
+        [...parentIds].map(
+          async (parentId) => [parentId, await source.api.transaction(parentId)] as const,
+        ),
+      );
+      const parentById = new Map(
+        hydratedParents.filter(([, parent]) => parent && !parent.is_pending),
+      );
+      // The incremental response is authoritative only for the changed child
+      // itself. Use a targeted parent lookup to recover inheritance, but do
+      // not merge the parent (or its children) into the observed rows: that
+      // would incorrectly imply that unseen siblings were observed too.
+      sourceTransactions = sourceTransactions.map((transaction) => {
+        if (tagged(transaction, tag.id)) return transaction;
+        const parentId = transaction.split_parent_id ?? transaction.group_parent_id;
+        const parent =
+          parentId === null || parentId === undefined ? undefined : parentById.get(parentId);
+        return parent && tagged(parent, tag.id)
+          ? { ...transaction, tag_ids: [...(transaction.tag_ids ?? []), tag.id] }
+          : transaction;
+      });
+    }
+    const roots = rootsOf(sourceTransactions, tag.id);
+    const rootIds = new Set(roots.map((root) => root.id));
+    const desired = new Map<string, { transaction: Transaction; rootId: Id }>();
+    for (const root of roots)
+      for (const transaction of root.items)
+        desired.set(externalId(accountId, transaction.id), { transaction, rootId: root.id });
     const familyTransactions = full
       ? await family.transactions({ manual_account_id: source.config.familyAccountId })
-      : [];
+      : (
+          await Promise.all(
+            [
+              ...new Set(
+                Object.entries(prior.links)
+                  .filter(([id, link]) => desired.has(id) || rootIds.has(link.rootId))
+                  .map(([, link]) => link.familyId),
+              ),
+            ].map((id) => family.transaction(id)),
+          )
+        ).filter((transaction): transaction is Transaction => transaction !== undefined);
     const prefix = externalIdPrefix(accountId);
     const familyByExternal = new Map<string, Transaction>();
     const familyById = new Map<Id, Transaction>();
@@ -576,11 +699,6 @@ export async function syncAll(
     for (const transaction of familyTransactions)
       if (transaction.manual_account_id === source.config.familyAccountId)
         familyById.set(transaction.id, transaction);
-    const roots = rootsOf(sourceTransactions, tag.id);
-    const desired = new Map<string, { transaction: Transaction; rootId: Id }>();
-    for (const root of roots)
-      for (const transaction of root.items)
-        desired.set(externalId(accountId, transaction.id), { transaction, rootId: root.id });
     const usedCategoryIds = new Set<Id>();
     for (const item of desired.values())
       if (item.transaction.category_id != null) usedCategoryIds.add(item.transaction.category_id);

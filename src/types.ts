@@ -84,6 +84,7 @@ export interface LunchMoneyApi {
   createCategory(category: CategoryWrite): Promise<Category>;
   tags(): Promise<SharedTag[]>;
   transactions(filters?: TransactionFilters): Promise<Transaction[]>;
+  transaction(id: Id): Promise<Transaction | undefined>;
   createTransactions(transactions: TransactionWrite[]): Promise<CreateOutcome[]>;
   updateTransactions(transactions: TransactionUpdate[]): Promise<void>;
   deleteTransactions(ids: Id[]): Promise<void>;
