@@ -540,10 +540,13 @@ export async function syncAll(
     nextState.sources[key] = prior;
     const full = options.full === true || prior.cursor === undefined;
     const tagName = options.sharedTag ?? "Shared";
-    const tag = (await source.api.tags()).find((candidate) => candidate.name === tagName);
+    const normalizedTagName = tagName.toLocaleLowerCase();
+    const tag = (await source.api.tags()).find(
+      (candidate) => candidate.name.toLocaleLowerCase() === normalizedTagName,
+    );
     if (!tag)
       throw new Error(
-        `Source '${source.config.name}' (account ${accountId}) is missing the exact '${tagName}' tag`,
+        `Source '${source.config.name}' (account ${accountId}) is missing the '${tagName}' tag (capitalization does not matter)`,
       );
     const filters: TransactionFilters = full
       ? { tag_id: tag.id, ...INCLUDE_FLAGS }

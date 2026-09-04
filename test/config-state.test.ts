@@ -32,19 +32,19 @@ describe("loadConfig", () => {
       JSON.stringify({
         familyTokenEnv: "LM_FAMILY_TOKEN",
         sharedTag: "Shared",
-        sources: [{ name: "me", tokenEnv: "LM_ME_TOKEN", familyAccountId: 123 }],
+        sources: [{ name: "partner1", tokenEnv: "LM_PARTNER1_TOKEN", familyAccountId: 123 }],
       }),
     );
 
     assert.deepEqual(
       await loadConfig(path, {
         LM_FAMILY_TOKEN: "family-secret",
-        LM_ME_TOKEN: "source-secret",
+        LM_PARTNER1_TOKEN: "source-secret",
       }),
       {
         familyToken: "family-secret",
         sharedTag: "Shared",
-        sources: [{ name: "me", token: "source-secret", familyAccountId: 123 }],
+        sources: [{ name: "partner1", token: "source-secret", familyAccountId: 123 }],
       },
     );
   });
@@ -55,7 +55,7 @@ describe("loadConfig", () => {
     const base = {
       familyTokenEnv: "LM_FAMILY_TOKEN",
       sharedTag: "Shared",
-      sources: [{ name: "me", tokenEnv: "LM_ME_TOKEN", familyAccountId: 123 }],
+      sources: [{ name: "partner1", tokenEnv: "LM_PARTNER1_TOKEN", familyAccountId: 123 }],
     };
     await writeFile(path, JSON.stringify({ ...base, sources: [] }));
     await assert.rejects(loadConfig(path, {}), /at least one source/);
@@ -90,7 +90,12 @@ describe("state", () => {
     const path = join(directory, "nested", "state.json");
     const state: SyncState = {
       version: 1,
-      sources: { me: { cursor: "2026-01-01", links: { "family-1": { familyId: 1, rootId: 2 } } } },
+      sources: {
+        partner1: {
+          cursor: "2026-01-01",
+          links: { "family-1": { familyId: 1, rootId: 2 } },
+        },
+      },
     };
     await saveState(path, state);
     assert.deepEqual(await loadState(path), state);
@@ -104,7 +109,7 @@ describe("state", () => {
     await assert.rejects(loadState(path), /not valid JSON/);
     await writeFile(path, JSON.stringify({ version: 2, sources: {} }));
     await assert.rejects(loadState(path), /version 1/);
-    await writeFile(path, JSON.stringify({ version: 1, sources: { me: {} } }));
+    await writeFile(path, JSON.stringify({ version: 1, sources: { partner1: {} } }));
     await assert.rejects(loadState(path), /must contain links/);
   });
 });

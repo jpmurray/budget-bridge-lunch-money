@@ -12,8 +12,8 @@ For actual mutual privacy, each partner must administer only their own private b
 
 Requirements: Node.js 20 or newer.
 
-1. In each private budget, create a tag named `Shared`.
-2. In Family, create one manual account per payer, such as `Paid by Me` and `Paid by Wife`.
+1. In each private budget, create a tag named `Shared`. Tag matching is case-insensitive, so `shared` works too.
+2. In Family, create one manual account per payer, such as `Paid by Partner 1` and `Paid by Partner 2`.
 3. Create one [API token](https://support.lunchmoney.app/miscellaneous/developer-api) in each of the three budgets. Tokens are budget-specific.
 4. Find the two Family manual-account IDs:
 
@@ -34,8 +34,8 @@ Requirements: Node.js 20 or newer.
 
    ```sh
    export LM_FAMILY_TOKEN="..."
-   export LM_ME_TOKEN="..."
-   export LM_WIFE_TOKEN="..."
+   export LM_PARTNER1_TOKEN="..."
+   export LM_PARTNER2_TOKEN="..."
    npm start
    ```
 

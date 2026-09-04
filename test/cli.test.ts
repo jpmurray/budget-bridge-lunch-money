@@ -46,18 +46,18 @@ test("formats transaction and category operations without object dumps", () => {
   assert.equal(
     formatOperation({
       kind: "update",
-      source: "me",
+      source: "partner1",
       externalId: "lmshare:10:7",
       familyId: 42,
       date: "2026-01-02",
       payee: "Coffee\nShop",
       amount: "12.30",
     }),
-    'me update externalId="lmshare:10:7" familyId=42 date="2026-01-02" payee="Coffee Shop" amount="12.30"',
+    'partner1 update externalId="lmshare:10:7" familyId=42 date="2026-01-02" payee="Coffee Shop" amount="12.30"',
   );
   assert.equal(
-    formatOperation({ kind: "create-category", source: "wife", category: "Bills > Rent" }),
-    'wife create-category category="Bills > Rent"',
+    formatOperation({ kind: "create-category", source: "partner2", category: "Bills > Rent" }),
+    'partner2 create-category category="Bills > Rent"',
   );
 });
 
@@ -70,7 +70,7 @@ test("dry-run prints operations and never checkpoints or saves state", async () 
     const config: Config = {
       familyToken: "family-secret",
       sharedTag: "Shared",
-      sources: [{ name: "me", token: "source-secret", familyAccountId: 7 }],
+      sources: [{ name: "partner1", token: "source-secret", familyAccountId: 7 }],
     };
     let saves = 0;
     let callbackWasSet = true;
@@ -93,7 +93,7 @@ test("dry-run prints operations and never checkpoints or saves state", async () 
         callbackWasSet = options.onCheckpoint !== undefined;
         options.onOperation?.({
           kind: "create",
-          source: "me",
+          source: "partner1",
           externalId: "lmshare:10:7",
           date: "2026-01-02",
           payee: "Shop",
@@ -104,7 +104,7 @@ test("dry-run prints operations and never checkpoints or saves state", async () 
     });
     assert.equal(saves, 0);
     assert.equal(callbackWasSet, false);
-    assert.match(output[0] ?? "", /^PLAN me create /);
+    assert.match(output[0] ?? "", /^PLAN partner1 create /);
     assert.match(output.at(-1) ?? "", /^Dry run: 1 created/);
   } finally {
     console.log = originalLog;
@@ -159,7 +159,7 @@ test("real runs persist progressive checkpoints but not a failed final state", a
   const config: Config = {
     familyToken: "family-secret",
     sharedTag: "Shared",
-    sources: [{ name: "me", token: "source-secret", familyAccountId: 7 }],
+    sources: [{ name: "partner1", token: "source-secret", familyAccountId: 7 }],
   };
   const checkpointOne: SyncState = { version: 1, sources: { "10": { links: {} } } };
   const checkpointTwo: SyncState = {

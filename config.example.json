@@ -3,13 +3,13 @@
   "sharedTag": "Shared",
   "sources": [
     {
-      "name": "me",
-      "tokenEnv": "LM_ME_TOKEN",
+      "name": "partner1",
+      "tokenEnv": "LM_PARTNER1_TOKEN",
       "familyAccountId": 123456
     },
     {
-      "name": "wife",
-      "tokenEnv": "LM_WIFE_TOKEN",
+      "name": "partner2",
+      "tokenEnv": "LM_PARTNER2_TOKEN",
       "familyAccountId": 789012
     }
   ]

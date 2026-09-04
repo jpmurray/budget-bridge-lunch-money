@@ -201,8 +201,8 @@ test("namespaces identical transaction IDs by source account", async () => {
   assert.equal(Object.keys(result.state.sources).length, 2);
 });
 
-test("supports a configured tag and rejects Family as its own source", async () => {
-  const source = new FakeApi(10, [], [{ id: 4, name: "Household" }]);
+test("matches a configured tag case-insensitively and rejects Family as its own source", async () => {
+  const source = new FakeApi(10, [], [{ id: 4, name: "hOuSeHoLd" }]);
   source.transactionsData = [tx(7, { tag_ids: [4] })];
   const family = new FakeApi(99);
   const result = await syncAll(family, [{ config: config(50), api: source }], initialState(), {
