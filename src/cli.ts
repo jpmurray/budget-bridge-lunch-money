@@ -25,14 +25,14 @@ export interface CliOptions {
   help: boolean;
 }
 
-export const HELP = `Usage: lmshare [options]
+export const HELP = `Usage: lmbridge [options]
 
 Copies Shared-tagged transactions from private Lunch Money budgets into Family.
 Normal runs use the saved update cursor; --full performs a complete audit.
 
 Options:
   --config PATH  Read configuration from PATH (default: config.json)
-  --state PATH   Read and write sync state at PATH (default: .lmshare-state.json)
+  --state PATH   Read and write sync state at PATH (default: .lmbridge-state.json)
   --full         Reconcile all source transactions, including permanent deletes
   --dry-run, -n  Print planned operations without changing Family or state
   --verbose, -v  Print operation details (real runs only)
@@ -42,7 +42,7 @@ Options:
 /** Parse command-line arguments without doing I/O or terminating the process. */
 export function parseArguments(argv: string[]): CliOptions {
   let config = "config.json";
-  let state = ".lmshare-state.json";
+  let state = ".lmbridge-state.json";
   let full = false;
   let dryRun = false;
   let verbose = false;
@@ -200,7 +200,7 @@ function isMainModule(): boolean {
 
 if (isMainModule()) {
   runCli().catch((error: unknown) => {
-    console.error(`lmshare: ${conciseError(error)}`);
+    console.error(`lmbridge: ${conciseError(error)}`);
     process.exitCode = 1;
   });
 }

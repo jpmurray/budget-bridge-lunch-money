@@ -14,6 +14,14 @@ import {
 import type { Config, LunchMoneyApi, SyncState, SyncStats } from "../src/types.js";
 
 test("parses paths and all switches", () => {
+  assert.deepEqual(parseArguments([]), {
+    config: resolve("config.json"),
+    state: resolve(".lmbridge-state.json"),
+    full: false,
+    dryRun: false,
+    verbose: false,
+    help: false,
+  });
   assert.deepEqual(
     parseArguments([
       "--config",
@@ -47,13 +55,13 @@ test("formats transaction and category operations without object dumps", () => {
     formatOperation({
       kind: "update",
       source: "partner1",
-      externalId: "lmshare:10:7",
+      externalId: "lmbridge:10:7",
       familyId: 42,
       date: "2026-01-02",
       payee: "Coffee\nShop",
       amount: "12.30",
     }),
-    'partner1 update externalId="lmshare:10:7" familyId=42 date="2026-01-02" payee="Coffee Shop" amount="12.30"',
+    'partner1 update externalId="lmbridge:10:7" familyId=42 date="2026-01-02" payee="Coffee Shop" amount="12.30"',
   );
   assert.equal(
     formatOperation({ kind: "create-category", source: "partner2", category: "Bills > Rent" }),
@@ -94,7 +102,7 @@ test("dry-run prints operations and never checkpoints or saves state", async () 
         options.onOperation?.({
           kind: "create",
           source: "partner1",
-          externalId: "lmshare:10:7",
+          externalId: "lmbridge:10:7",
           date: "2026-01-02",
           payee: "Shop",
           amount: 2,
@@ -132,7 +140,7 @@ test("built CLI shows help without loading configuration", async () => {
     cwd: process.cwd(),
     encoding: "utf8",
   });
-  assert.match(result.stdout, /Usage: lmshare/);
+  assert.match(result.stdout, /Usage: lmbridge/);
   assert.equal(result.stderr, "");
 });
 
@@ -147,7 +155,7 @@ test("built CLI rejects unknown options concisely", async () => {
       assert.ok(error instanceof Error);
       const childError = error as Error & { code?: number; stderr?: string };
       assert.equal(childError.code, 1);
-      assert.match(childError.stderr ?? "", /lmshare: Unknown argument: --not-a-real-option/);
+      assert.match(childError.stderr ?? "", /lmbridge: Unknown argument: --not-a-real-option/);
       assert.doesNotMatch(childError.stderr ?? "", / at |Stack|\.js:\d+/);
       return true;
     },

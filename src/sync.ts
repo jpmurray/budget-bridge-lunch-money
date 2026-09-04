@@ -23,6 +23,7 @@ const INCLUDE_FLAGS = {
   include_children: true,
 } as const;
 const CURSOR_OVERLAP_MS = 1_000;
+const EXTERNAL_ID_NAMESPACE = "lmbridge";
 const emptyStats = (): SyncStats => ({
   created: 0,
   adopted: 0,
@@ -32,8 +33,11 @@ const emptyStats = (): SyncStats => ({
   categories: 0,
 });
 
+function externalIdPrefix(accountId: Id): string {
+  return `${EXTERNAL_ID_NAMESPACE}:${accountId}:`;
+}
 function externalId(accountId: Id, itemId: Id): string {
-  return `lmshare:${accountId}:${itemId}`;
+  return `${externalIdPrefix(accountId)}${itemId}`;
 }
 function amountKey(value: string | number): string {
   const text = String(value).trim();
@@ -336,7 +340,7 @@ function planTransactions(
   const updates: UpdatePlan[] = [];
   const deletes: DeletePlan[] = [];
   const deletedFamilyIds = new Set<Id>();
-  const prefix = `lmshare:${accountId}:`;
+  const prefix = externalIdPrefix(accountId);
   const rootInfo = new Map(roots.map((root) => [root.id, root]));
   const rootsToProcess = new Set(roots.map((root) => root.id));
   const desiredByRoot = new Map<Id, Array<[string, { transaction: Transaction; rootId: Id }]>>();
@@ -559,7 +563,7 @@ export async function syncAll(
     const familyTransactions = full
       ? await family.transactions({ manual_account_id: source.config.familyAccountId })
       : [];
-    const prefix = `lmshare:${accountId}:`;
+    const prefix = externalIdPrefix(accountId);
     const familyByExternal = new Map<string, Transaction>();
     const familyById = new Map<Id, Transaction>();
     for (const transaction of familyTransactions)

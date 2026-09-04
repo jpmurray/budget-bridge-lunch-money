@@ -1,6 +1,8 @@
-# Lunch Money private → shared sync
+# Budget Bridge for Lunch Money
 
-A small one-way CLI for three Lunch Money budgets: two private budgets and one shared Family budget. Tag a private transaction `Shared`; the next run creates or updates its Family copy in that person's manual account. Remove the tag and the copy is removed. Categories are matched by exact name and group, and missing Family categories are created automatically.
+Budget Bridge is an unofficial community tool for Lunch Money. It is a small one-way CLI for three budgets: two private budgets and one shared Family budget. Tag a private transaction `Shared`; the next run creates or updates its Family copy in that person's manual account. Remove the tag and the copy is removed. Categories are matched by exact name and group, and missing Family categories are created automatically.
+
+The executable is named `lmbridge`; the local-development examples below invoke it through `npm start`.
 
 The private budgets remain inaccessible to each other. The process holding all three API tokens is the only bridge.
 
@@ -39,7 +41,7 @@ Requirements: Node.js 20 or newer.
    npm start
    ```
 
-The first run performs a full import and writes `.lmshare-state.json`. Later runs ask Lunch Money only for transactions changed since the prior run. The cursor is recorded from the start of each successful run with a one-second overlap, so transactions changed while a sync is running are picked up next time; stable external IDs make re-reading that small overlap safe. Start with a plan: `npm start -- --dry-run` (or `-n`) prints the operations without changing Family or the state file; inspect it, then run normally. Schedule `npm start` with cron, launchd, or your preferred job runner.
+The first run performs a full import and writes `.lmbridge-state.json`. Later runs ask Lunch Money only for transactions changed since the prior run. The cursor is recorded from the start of each successful run with a one-second overlap, so transactions changed while a sync is running are picked up next time; stable external IDs make re-reading that small overlap safe. Start with a plan: `npm start -- --dry-run` (or `-n`) prints the operations without changing Family or the state file; inspect it, then run normally. Schedule `npm start` with cron, launchd, or your preferred job runner.
 
 Use `--verbose` only when operation-level detail is needed. It includes payees and amounts, so treat terminal logs as private financial data. The default real run prints only a summary. Writes are batched and retried by the API adapter; checkpoints are saved atomically as work completes. If a run is interrupted, rerun it to resume from the last checkpoint (a subsequent full audit can reconcile anything left over).
 
@@ -47,7 +49,7 @@ Run `npm start -- --full` occasionally, and after permanently deleting a private
 
 ## Guarantees and boundaries
 
-- Copies use `lmshare:<source-budget-account-id>:<source-transaction-id>` as their Family `external_id`. Lunch Money enforces uniqueness, so identical purchases and overlapping IDs between private budgets do not collide.
+- Copies use `lmbridge:<source-budget-account-id>:<source-transaction-id>` as their Family `external_id`. Lunch Money enforces uniqueness, so identical purchases and overlapping IDs between private budgets do not collide.
 - Only transactions in the configured Family manual accounts with that exact source-budget prefix are updated or deleted.
 - Date, amount, currency, payee, notes, review status, and category are synchronized. A shared split/group is copied as its individual child transactions, preserving the line items without recreating the grouping container.
 - Pending transactions are deliberately excluded from synchronization; wait until Lunch Money posts a transaction before tagging it `Shared`.

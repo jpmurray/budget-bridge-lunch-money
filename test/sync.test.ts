@@ -195,8 +195,8 @@ test("namespaces identical transaction IDs by source account", async () => {
     initialState(),
   );
   assert.deepEqual(family.created.map((item) => item.external_id).sort(), [
-    "lmshare:10:7",
-    "lmshare:20:7",
+    "lmbridge:10:7",
+    "lmbridge:20:7",
   ]);
   assert.equal(Object.keys(result.state.sources).length, 2);
 });
@@ -288,7 +288,7 @@ test("creates and maps a grouped category", async () => {
   const family = new FakeApi(99);
   const result = await syncAll(family, [{ config: config(50), api: source }], initialState());
   assert.equal(family.categoryData.length, 2);
-  const copy = family.transactionsData.find((item) => item.external_id === "lmshare:10:7");
+  const copy = family.transactionsData.find((item) => item.external_id === "lmbridge:10:7");
   const child = family.categoryData.find((category) => category.name === "Groceries");
   assert.equal(copy?.category_id, child?.id);
   assert.equal(result.stats.created, 1);
@@ -308,8 +308,8 @@ test("flattens a tagged split parent into child transactions", async () => {
   const family = new FakeApi(99);
   await syncAll(family, [{ config: config(50), api: source }], initialState());
   assert.deepEqual(family.created.map((item) => item.external_id).sort(), [
-    "lmshare:10:10",
-    "lmshare:10:9",
+    "lmbridge:10:10",
+    "lmbridge:10:9",
   ]);
 });
 
@@ -383,7 +383,7 @@ test("untagging a split parent removes inherited children while tagged children 
   });
   assert.equal(family.transactionCalls.length, 1);
   assert.equal(second.stats.deleted, 1);
-  assert.deepEqual(Object.keys(second.state.sources["10"]?.links ?? {}), ["lmshare:10:9"]);
+  assert.deepEqual(Object.keys(second.state.sources["10"]?.links ?? {}), ["lmbridge:10:9"]);
   source.transactionsData = [
     parent(
       [],
@@ -491,7 +491,7 @@ test("pending Shared transactions are excluded and include_pending is not reques
   const family = new FakeApi(99);
   const result = await syncAll(family, [{ config: config(50), api: source }], initialState());
   assert.equal(result.stats.created, 1);
-  assert.equal(family.created[0]?.external_id, "lmshare:10:10");
+  assert.equal(family.created[0]?.external_id, "lmbridge:10:10");
   assert.equal(source.transactionCalls[0]?.include_pending, undefined);
 });
 
@@ -525,9 +525,9 @@ test("adopts duplicate create outcomes and records the link", async () => {
   const source = new FakeApi(10);
   source.transactionsData = [tx(7)];
   const family = new FakeApi(99);
-  const existing = tx(700, { external_id: "lmshare:10:7", manual_account_id: 50 });
+  const existing = tx(700, { external_id: "lmbridge:10:7", manual_account_id: 50 });
   family.transactionsData = [existing];
-  family.adoptExternalIds.add("lmshare:10:7");
+  family.adoptExternalIds.add("lmbridge:10:7");
   const state = {
     version: 1 as const,
     sources: { "10": { cursor: "2026-01-01T00:00:00Z", links: {} } },
@@ -535,7 +535,7 @@ test("adopts duplicate create outcomes and records the link", async () => {
   const result = await syncAll(family, [{ config: config(50), api: source }], state);
   assert.equal(result.stats.adopted, 1);
   assert.equal(result.stats.created, 0);
-  assert.equal(result.state.sources["10"]?.links["lmshare:10:7"]?.familyId, 700);
+  assert.equal(result.state.sources["10"]?.links["lmbridge:10:7"]?.familyId, 700);
 });
 
 test("source checkpoint survives a later source failure", async () => {

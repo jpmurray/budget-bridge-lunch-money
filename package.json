@@ -1,10 +1,11 @@
 {
-  "name": "lunchmoney-private-shared-budget",
+  "name": "lunchmoney-budget-bridge",
   "version": "0.1.0",
+  "description": "Bridge private Lunch Money budgets into a shared budget.",
   "private": true,
   "type": "module",
   "bin": {
-    "lmshare": "dist/src/cli.js"
+    "lmbridge": "dist/src/cli.js"
   },
   "engines": {
     "node": ">=20"
