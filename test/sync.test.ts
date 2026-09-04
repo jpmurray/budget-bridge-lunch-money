@@ -356,6 +356,37 @@ test("regrouping and ungrouping preserve one copy and update its root link", asy
   assert.equal(ungrouped.state.sources["10"]?.links["lmbridge:10:7"]?.rootId, 7);
 });
 
+test("incremental ungrouping removes a child that only inherited Shared", async () => {
+  const source = new FakeApi(10);
+  source.transactionsData = [
+    tx(8, {
+      tag_ids: [1],
+      is_group_parent: true,
+      children: [tx(7, { tag_ids: [], group_parent_id: 8 })],
+    }),
+  ];
+  const family = new FakeApi(99);
+  const first = await syncAll(family, [{ config: config(50), api: source }], initialState(), {
+    now: new Date("2026-01-03T00:00:00Z"),
+  });
+  assert.equal(first.stats.created, 1);
+  assert.equal(first.state.sources["10"]?.links["lmbridge:10:7"]?.rootId, 8);
+
+  source.transactionsData = [
+    tx(7, { tag_ids: [], group_parent_id: null, updated_at: "2026-01-03T00:00:00Z" }),
+  ];
+  const ungrouped = await syncAll(family, [{ config: config(50), api: source }], first.state, {
+    now: new Date("2026-01-04T00:00:00Z"),
+  });
+
+  assert.equal(ungrouped.stats.deleted, 1);
+  assert.deepEqual(ungrouped.state.sources["10"]?.links, {});
+  assert.equal(
+    family.transactionsData.filter((item) => !family.deleted.includes(item.id)).length,
+    0,
+  );
+});
+
 test("creates and maps a grouped category", async () => {
   const source = new FakeApi(10, [
     {

@@ -355,6 +355,8 @@ function planTransactions(
   const prefix = externalIdPrefix(accountId);
   const rootInfo = new Map(roots.map((root) => [root.id, root]));
   const rootsToProcess = new Set(roots.map((root) => root.id));
+  const observedIds = new Set<Id>();
+  for (const root of roots) for (const id of root.observed) observedIds.add(id);
   const desiredByRoot = new Map<Id, Array<[string, { transaction: Transaction; rootId: Id }]>>();
   for (const entry of desired) {
     const list = desiredByRoot.get(entry[1].rootId) ?? [];
@@ -368,6 +370,12 @@ function planTransactions(
     linksByRoot.set(entry[1].rootId, list);
   }
 
+  // An observed transaction may have moved out of its saved group. Process
+  // that former root too so an inherited share can be removed incrementally.
+  for (const itemId of observedIds) {
+    const link = workingLinks[externalId(accountId, itemId)];
+    if (link) rootsToProcess.add(link.rootId);
+  }
   if (full) for (const link of Object.values(links)) rootsToProcess.add(link.rootId);
   for (const rootId of rootsToProcess) {
     const desiredForRoot = desiredByRoot.get(rootId) ?? [];
@@ -378,7 +386,8 @@ function planTransactions(
       if (link.rootId !== rootId || desired.has(id)) continue;
       const itemId = Number(id.slice(prefix.length));
       const root = rootInfo.get(rootId);
-      if (!full && !(root?.complete || root?.observed.has(itemId))) continue;
+      if (!full && !(root?.complete || root?.observed.has(itemId) || observedIds.has(itemId)))
+        continue;
       if (!isOwnedFamilyTransaction(familyById.get(link.familyId), familyAccountId, id)) {
         // A saved link is not authority to mutate a destination transaction.
         // Forget an unowned/missing link; a desired item is recreated below,
@@ -669,6 +678,9 @@ export async function syncAll(
     }
     const roots = rootsOf(sourceTransactions, tag.id);
     const rootIds = new Set(roots.map((root) => root.id));
+    const observedExternalIds = new Set<string>();
+    for (const root of roots)
+      for (const id of root.observed) observedExternalIds.add(externalId(accountId, id));
     const desired = new Map<string, { transaction: Transaction; rootId: Id }>();
     for (const root of roots)
       for (const transaction of root.items)
@@ -680,7 +692,10 @@ export async function syncAll(
             [
               ...new Set(
                 Object.entries(prior.links)
-                  .filter(([id, link]) => desired.has(id) || rootIds.has(link.rootId))
+                  .filter(
+                    ([id, link]) =>
+                      desired.has(id) || observedExternalIds.has(id) || rootIds.has(link.rootId),
+                  )
                   .map(([, link]) => link.familyId),
               ),
             ].map((id) => family.transaction(id)),
