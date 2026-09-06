@@ -1,13 +1,35 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
-import type { SourceState, SyncLink, SyncState } from "./types.js";
+import type { SourceBinding, SourceState, SyncLink, SyncState } from "./types.js";
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
 const isId = (value: unknown): value is number =>
   typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+
+function validateBinding(value: unknown, sourceName: string): SourceBinding {
+  if (!isRecord(value))
+    throw new Error(`Invalid state: source '${sourceName}' binding must be an object`);
+  if (!isId(value.familyBudgetId))
+    throw new Error(
+      `Invalid state: source '${sourceName}' binding familyBudgetId must be a positive integer`,
+    );
+  if (!isId(value.familyAccountId))
+    throw new Error(
+      `Invalid state: source '${sourceName}' binding familyAccountId must be a positive integer`,
+    );
+  if (typeof value.sharedTag !== "string" || value.sharedTag.trim() === "")
+    throw new Error(
+      `Invalid state: source '${sourceName}' binding sharedTag must be a nonempty string`,
+    );
+  return {
+    familyBudgetId: value.familyBudgetId,
+    familyAccountId: value.familyAccountId,
+    sharedTag: value.sharedTag,
+  };
+}
 
 function validateState(value: unknown): SyncState {
   if (!isRecord(value) || value.version !== 1) {
@@ -32,6 +54,7 @@ function validateState(value: unknown): SyncState {
     }
     const checked: SourceState = { links };
     if (typeof source.cursor === "string") checked.cursor = source.cursor;
+    if ("binding" in source) checked.binding = validateBinding(source.binding, name);
     sources[name] = checked;
   }
   return { version: 1, sources };
@@ -61,7 +84,11 @@ export async function saveState(path: string, state: SyncState): Promise<void> {
   await mkdir(dirname(path), { recursive: true });
   const tempPath = join(dirname(path), `.${basename(path)}.${randomUUID()}.tmp`);
   try {
-    await writeFile(tempPath, `${JSON.stringify(state, null, 2)}\n`, "utf8");
+    await writeFile(tempPath, `${JSON.stringify(state, null, 2)}\n`, {
+      encoding: "utf8",
+      mode: 0o600,
+      flag: "wx",
+    });
     await rename(tempPath, path);
   } catch (error) {
     await unlink(tempPath).catch(() => undefined);

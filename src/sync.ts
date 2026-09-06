@@ -314,6 +314,7 @@ function cloneState(state: SyncState): SyncState {
     sources[key] = {
       ...(value.cursor !== undefined ? { cursor: value.cursor } : {}),
       links: { ...value.links },
+      ...(value.binding !== undefined ? { binding: { ...value.binding } } : {}),
     };
   return { version: 1, sources };
 }
@@ -612,6 +613,27 @@ export async function syncAll(
     throw new Error("Duplicate source budget accountId values are not allowed");
   if (accountIds.includes(familyAccountId))
     throw new Error("The Family budget cannot also be configured as a private source budget");
+
+  // Validate every saved destination binding before reading or mutating any
+  // source. This makes a changed destination fail consistently even when
+  // --full was requested, and prevents an earlier source from being changed
+  // before a later source's configuration error is discovered.
+  for (const [sourceIndex, accountId] of accountIds.entries()) {
+    const source = sources[sourceIndex];
+    if (!source) throw new Error(`Source lookup failed for account ${accountId}`);
+    const prior = state.sources[String(accountId)];
+    const binding = prior?.binding;
+    if (!binding) continue;
+    if (binding.familyBudgetId !== familyAccountId)
+      throw new Error(
+        `Source '${source.config.name}' is bound to Family budget ${binding.familyBudgetId}, but the current Family budget is ${familyAccountId}. Use a separate --state for the new destination and reconcile old copies separately.`,
+      );
+    if (binding.familyAccountId !== source.config.familyAccountId)
+      throw new Error(
+        `Source '${source.config.name}' is bound to Family manual account ${binding.familyAccountId}, but the configured manual account is ${source.config.familyAccountId}. Use a separate --state for the new destination and reconcile old copies separately.`,
+      );
+  }
+
   const familyCategories = await family.categories();
   // Dry runs use this private catalog to model categories created by earlier sources.
   const dryRunCategories = familyCategories.map((category) => ({ ...category }));
@@ -627,7 +649,6 @@ export async function syncAll(
     const key = String(accountId);
     const prior = nextState.sources[key] ?? { links: {} };
     nextState.sources[key] = prior;
-    const full = options.full === true || prior.cursor === undefined;
     const tagName = options.sharedTag ?? "Shared";
     const normalizedTagName = tagName.toLocaleLowerCase();
     const tag = (await source.api.tags()).find(
@@ -637,6 +658,28 @@ export async function syncAll(
       throw new Error(
         `Source '${source.config.name}' (account ${accountId}) is missing the '${tagName}' tag (capitalization does not matter)`,
       );
+    const expectedBinding = {
+      familyBudgetId: familyAccountId,
+      familyAccountId: source.config.familyAccountId,
+      sharedTag: tagName,
+    };
+    const tagChanged =
+      prior.binding !== undefined &&
+      prior.binding.sharedTag.toLocaleLowerCase() !== normalizedTagName;
+    const full =
+      options.full === true || prior.cursor === undefined || !prior.binding || tagChanged;
+
+    // Keep destination identity in partial checkpoints so a retry cannot
+    // silently redirect already-created copies. A legacy cursor is removed
+    // until this source completes, forcing every retry through a full scan.
+    if (prior.binding === undefined) {
+      prior.binding = expectedBinding;
+      delete prior.cursor;
+    } else if (tagChanged) {
+      // The old tag remains authoritative until all mutations for the new tag
+      // succeed; this is what makes a failed tag migration restart as full.
+      delete prior.cursor;
+    }
     const filters: TransactionFilters = full
       ? { tag_id: tag.id, ...INCLUDE_FLAGS }
       : { updated_since: prior.cursor as string, ...INCLUDE_FLAGS };
@@ -686,7 +729,10 @@ export async function syncAll(
       for (const transaction of root.items)
         desired.set(externalId(accountId, transaction.id), { transaction, rootId: root.id });
     const familyTransactions = full
-      ? await family.transactions({ manual_account_id: source.config.familyAccountId })
+      ? await family.transactions({
+          manual_account_id: source.config.familyAccountId,
+          include_group_children: true,
+        })
       : (
           await Promise.all(
             [
@@ -831,6 +877,7 @@ export async function syncAll(
     );
     // The cursor is based on the sync start, so changes made during this run are read next time.
     // A small overlap also tolerates timestamp precision and clock skew; external IDs keep it safe.
+    prior.binding = expectedBinding;
     prior.cursor = new Date(now.getTime() - CURSOR_OVERLAP_MS).toISOString();
     nextState.sources[key] = prior;
     await checkpoint();

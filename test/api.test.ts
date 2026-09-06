@@ -2,7 +2,13 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { LunchMoneyError } from "@lunch-money/lunch-money-js-v2";
 
-import { LunchMoneyClientAdapter, type LunchMoneyClientLike, retryingFetch } from "../src/api.js";
+import {
+  LunchMoneyClientAdapter,
+  type LunchMoneyClientLike,
+  RequestTimeoutError,
+  retryingFetch,
+} from "../src/api.js";
+import { RequestScheduler } from "../src/request-queue.js";
 import type { Category, Transaction, TransactionUpdate, TransactionWrite } from "../src/types.js";
 
 const category = (id: number, child = false): Category => ({
@@ -461,4 +467,109 @@ test("retryingFetch does not retry other 4xx responses or AbortError", async () 
   );
   assert.equal(attempts, 1);
   assert.deepEqual(delays, []);
+});
+
+test("retryingFetch schedules every retry and observes the shared pacing", async () => {
+  let now = 0;
+  let attempts = 0;
+  const starts: number[] = [];
+  const scheduler = new RequestScheduler({
+    minIntervalMs: 100,
+    now: () => now,
+    sleep: async (milliseconds) => {
+      now += milliseconds;
+    },
+  });
+  const response = await retryingFetch(new Request("https://example.test"), {
+    scheduler,
+    fetch: async () => {
+      starts.push(now);
+      attempts += 1;
+      return new Response(attempts === 1 ? "busy" : "ok", {
+        status: attempts === 1 ? 503 : 200,
+      });
+    },
+    sleep: async () => undefined,
+  });
+  assert.equal(response.status, 200);
+  assert.deepEqual(starts, [0, 100]);
+});
+
+test("retryingFetch bounds a stalled body and cancels its reader", async () => {
+  let cancelled = 0;
+  await assert.rejects(
+    retryingFetch(new Request("https://example.test"), {
+      timeoutMs: 10,
+      fetch: async () =>
+        new Response(
+          new ReadableStream({
+            pull() {
+              // Deliberately leave the body pending.
+            },
+            cancel() {
+              cancelled += 1;
+            },
+          }),
+        ),
+    }),
+    RequestTimeoutError,
+  );
+  assert.equal(cancelled, 1);
+});
+
+test("retryingFetch cancels an active body when the caller aborts", async () => {
+  const controller = new AbortController();
+  let cancelled = 0;
+  const promise = retryingFetch(new Request("https://example.test"), {
+    signal: controller.signal,
+    fetch: async () =>
+      new Response(
+        new ReadableStream({
+          pull() {
+            // Deliberately leave the body pending.
+          },
+          cancel() {
+            cancelled += 1;
+          },
+        }),
+      ),
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  controller.abort();
+  await assert.rejects(promise, { name: "AbortError" });
+  assert.equal(cancelled, 1);
+});
+
+test("retryingFetch does not call fetch for an already aborted request", async () => {
+  const controller = new AbortController();
+  controller.abort();
+  let calls = 0;
+  await assert.rejects(
+    retryingFetch(new Request("https://example.test"), {
+      signal: controller.signal,
+      fetch: async () => {
+        calls += 1;
+        return new Response("unexpected");
+      },
+    }),
+    { name: "AbortError" },
+  );
+  assert.equal(calls, 0);
+});
+
+test("retryingFetch aborts while waiting between retries", async () => {
+  const controller = new AbortController();
+  let release!: () => void;
+  const pendingSleep = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const promise = retryingFetch(new Request("https://example.test"), {
+    signal: controller.signal,
+    fetch: async () => new Response("busy", { status: 503 }),
+    sleep: async () => pendingSleep,
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  controller.abort();
+  await assert.rejects(promise, { name: "AbortError" });
+  release();
 });

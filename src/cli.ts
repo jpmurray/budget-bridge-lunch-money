@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { LunchMoneyClientAdapter } from "./api.js";
 import { loadConfig } from "./config.js";
+import { acquireStateLock } from "./lock.js";
 import { loadState, saveState } from "./state.js";
 import { syncAll } from "./sync.js";
 import type {
@@ -132,6 +133,7 @@ export interface CliDependencies {
   loadConfig: (path: string) => Promise<Config>;
   loadState: (path: string) => Promise<SyncState>;
   saveState: (path: string, state: SyncState) => Promise<void>;
+  acquireStateLock: (path: string) => Promise<() => Promise<void>>;
   createApi: (token: string) => LunchMoneyApi;
   syncAll: SyncRunner;
 }
@@ -140,6 +142,7 @@ const dependencies: CliDependencies = {
   loadConfig,
   loadState,
   saveState,
+  acquireStateLock,
   createApi: (token) => new LunchMoneyClientAdapter(token),
   syncAll,
 };
@@ -157,29 +160,35 @@ export async function runCli(
 
   const deps = { ...dependencies, ...injected };
   const config = await deps.loadConfig(options.config);
-  const state = await deps.loadState(options.state);
-  const family = deps.createApi(config.familyToken);
-  const sources = config.sources.map((source) => ({
-    config: source,
-    api: deps.createApi(source.token),
-  }));
-  const syncOptions: SyncOptions = {
-    full: options.full,
-    dryRun: options.dryRun,
-    sharedTag: config.sharedTag,
-    onOperation: (operation) => {
-      if (options.dryRun) console.log(`PLAN ${formatOperation(operation)}`);
-      else if (options.verbose) console.log(formatOperation(operation));
-    },
-  };
-  if (!options.dryRun) {
-    // saveState writes a temporary file and renames it, so every checkpoint is atomic.
-    syncOptions.onCheckpoint = (checkpoint) => deps.saveState(options.state, checkpoint);
-  }
+  const releaseStateLock = options.dryRun ? undefined : await deps.acquireStateLock(options.state);
+  try {
+    const state = await deps.loadState(options.state);
+    const family = deps.createApi(config.familyToken);
+    const sources = config.sources.map((source) => ({
+      config: source,
+      api: deps.createApi(source.token),
+    }));
+    const syncOptions: SyncOptions = {
+      full: options.full,
+      dryRun: options.dryRun,
+      sharedTag: config.sharedTag,
+      onOperation: (operation) => {
+        if (options.dryRun) console.log(`PLAN ${formatOperation(operation)}`);
+        else if (options.verbose) console.log(formatOperation(operation));
+      },
+    };
 
-  const result = await deps.syncAll(family, sources, state, syncOptions);
-  if (!options.dryRun) await deps.saveState(options.state, result.state);
-  console.log(formatSummary(result.stats, options.dryRun));
+    if (!options.dryRun) {
+      // saveState writes a temporary file and renames it, so every checkpoint is atomic.
+      syncOptions.onCheckpoint = (checkpoint) => deps.saveState(options.state, checkpoint);
+    }
+
+    const result = await deps.syncAll(family, sources, state, syncOptions);
+    if (!options.dryRun) await deps.saveState(options.state, result.state);
+    console.log(formatSummary(result.stats, options.dryRun));
+  } finally {
+    await releaseStateLock?.();
+  }
 }
 
 export function conciseError(error: unknown): string {

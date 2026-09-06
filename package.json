@@ -19,11 +19,13 @@
     "test": "npm run build && node --test dist/test/*.test.js"
   },
   "dependencies": {
-    "@lunch-money/lunch-money-js-v2": "2.11.0"
+    "@lunch-money/lunch-money-js-v2": "2.11.0",
+    "proper-lockfile": "4.1.2"
   },
   "devDependencies": {
     "@biomejs/biome": "2.5.12",
     "@types/node": "^24.0.0",
+    "@types/proper-lockfile": "^4.1.4",
     "typescript": "^5.9.0"
   }
 }

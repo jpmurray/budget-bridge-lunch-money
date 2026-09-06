@@ -1,68 +1,100 @@
 # Budget Bridge for Lunch Money
 
-Budget Bridge is an unofficial community tool for Lunch Money. It is a small one-way CLI for three budgets: two private budgets and one shared Family budget. Tag a private transaction `Shared`; the next run creates or updates its Family copy in that person's manual account. Remove the tag and the copy is removed. Categories are matched by exact name and group, and missing Family categories are created automatically.
+Share selected expenses with your partner while keeping the rest of your budget private.
 
-The executable is named `lmbridge`; the local-development examples below invoke it through `npm start`.
+Add the `Shared` tag to a transaction in your private budget, then run Budget Bridge. It copies the expense into your shared budget under the person who paid. You can start with just your own private budget and add your partner later.
 
-The private budgets remain inaccessible to each other. The process holding all three API tokens is the only bridge.
+Budget Bridge is an unofficial community tool. It runs from your computer’s terminal.
 
-Both Lunch Money ownership arrangements are supported: all three budgets may be owned under one paid login, or each partner may own their private budget separately while either partner owns Family and shares it with the other. API tokens are scoped to a budget, not to this topology, so the tool always needs one token created while switched into each of the three budgets.
+## 1. Prepare your budgets
 
-For actual mutual privacy, each partner must administer only their own private budget and collaborate only on Family. A login that administers both private budgets can see both of them regardless of this tool. The machine running the sync also holds all three tokens and must be trusted by both partners.
+In Lunch Money:
 
-## Setup
+1. Create or choose your shared budget. We call it **Family** below.
+2. Create a tag named **Shared** in each participating private budget.
+3. In Family, create a **manually managed Cash account** for each person, named something like **Paid by Partner 1** or **Paid by Partner 2**.
 
-Requirements: Node.js 20 or newer.
+For each Cash account, set the starting balance to **0**, choose your usual currency, and leave **Do not track transactions** turned off.
 
-1. In each private budget, create a tag named `Shared`. Tag matching is case-insensitive, so `shared` works too.
-2. In Family, create one manual account per payer, such as `Paid by Partner 1` and `Paid by Partner 2`.
-3. Create one [API token](https://support.lunchmoney.app/miscellaneous/developer-api) in each of the three budgets. Tokens are budget-specific.
-4. Find the two Family manual-account IDs:
+These accounts show who paid. Their balances may become negative as expenses are copied. They do not show your real bank balances or calculate what you owe each other.
 
-   ```sh
-   curl -s https://api.lunchmoney.dev/v2/manual_accounts \
-     -H "Authorization: Bearer $LM_FAMILY_TOKEN"
-   ```
+For privacy, each partner should have access only to their own private budget and Family. Use a computer you both trust to run the tool.
 
-5. Install and configure:
+## 2. Install and connect
 
-   ```sh
-   npm install
-   cp config.example.json config.json
-   npm run build
-   ```
-
-   Put the account IDs in `config.json`. Keep tokens out of that file; export the environment variables named by the config:
-
-   ```sh
-   export LM_FAMILY_TOKEN="..."
-   export LM_PARTNER1_TOKEN="..."
-   export LM_PARTNER2_TOKEN="..."
-   npm start
-   ```
-
-The first run performs a full import and writes `.lmbridge-state.json`. Later runs ask Lunch Money only for transactions changed since the prior run. The cursor is recorded from the start of each successful run with a one-second overlap, so transactions changed while a sync is running are picked up next time; stable external IDs make re-reading that small overlap safe. Start with a plan: `npm start -- --dry-run` (or `-n`) prints the operations without changing Family or the state file; inspect it, then run normally. Schedule `npm start` with cron, launchd, or your preferred job runner.
-
-Use `--verbose` only when operation-level detail is needed. It includes payees and amounts, so treat terminal logs as private financial data. The default real run prints only a summary. Writes are batched and retried by the API adapter; checkpoints are saved atomically as work completes. If a run is interrupted, rerun it to resume from the last checkpoint (a subsequent full audit can reconcile anything left over).
-
-Run `npm start -- --full` occasionally, and after permanently deleting a private source transaction. The API has no deletion feed, so only a full audit can discover a source transaction that has vanished entirely.
-
-## Guarantees and boundaries
-
-- Copies use `lmbridge:<source-budget-account-id>:<source-transaction-id>` as their Family `external_id`. Lunch Money enforces uniqueness, so identical purchases and overlapping IDs between private budgets do not collide.
-- Only transactions in the configured Family manual accounts with that exact source-budget prefix are updated or deleted.
-- Date, amount, currency, payee, notes, review status, and category are synchronized. A shared split/group is copied as its individual child transactions, preserving the line items without recreating the grouping container.
-- Pending transactions are deliberately excluded from synchronization; wait until Lunch Money posts a transaction before tagging it `Shared`.
-- If a category name already exists at a different hierarchy in Family, the source run stops before making changes so you can resolve the ambiguity explicitly.
-- The source is authoritative. Edits made directly to imported Family copies can be overwritten.
-- Attachments, recurring links, and non-`Shared` tags are intentionally not copied.
-
-Lunch Money API deletions are permanent. Removing the tag deletes the Family copy; permanently deleting a source transaction is discovered only by `--full`, which scans the source and removes an orphaned copy. Run a full audit periodically and after permanent source deletion. Start with a developer/test budget and inspect a dry run before using real data. The tool targets the current [v2 API](https://lunchmoney.dev/introduction), which Lunch Money continues to evolve.
-
-## Development
+You need Node.js 20 or newer. Open a terminal in the downloaded Budget Bridge folder and run:
 
 ```sh
-npm test
-npm run check
-npm run format
+npm install
+cp config.example.json config.json
+npm run build
 ```
+
+Create an [API key in Lunch Money](https://support.lunchmoney.app/miscellaneous/developer-api) for Family and for each participating private budget. Switch to the correct budget before creating each key.
+
+Enter the keys in your terminal, replacing the example text inside the quotes:
+
+```sh
+export LM_FAMILY_TOKEN="your-family-budget-key"
+export LM_PARTNER1_TOKEN="your-private-budget-key"
+export LM_PARTNER2_TOKEN="your-partners-private-budget-key"
+```
+
+If you are testing alone, skip the last line. Keep these keys private. You will need to enter them again when opening a new terminal.
+
+Next, find the account numbers for the **Paid by…** accounts in Family:
+
+```sh
+curl -s https://api.lunchmoney.dev/v2/manual_accounts \
+  -H "Authorization: Bearer $LM_FAMILY_TOKEN"
+```
+
+In the result, find each account by name and note its `id`.
+
+Open `config.json` and replace each example `familyAccountId` with the matching account’s `id`. Keep the API keys out of this file.
+
+**Testing alone?** Remove the entire `partner2` entry from `sources`, including the comma between the two entries. You can add it back when your partner is ready.
+
+## 3. Preview your first sync
+
+Tag a posted expense **Shared** in your private budget. Pending expenses are skipped until they post.
+
+Preview the changes without applying them:
+
+```sh
+npm start -- --dry-run
+```
+
+Check the preview, then copy the expenses into Family:
+
+```sh
+npm start
+```
+
+## Everyday use
+
+Run `npm start` whenever you want to update Family. Changes are copied only when you run the tool.
+
+- **Share an expense:** add the `Shared` tag in your private budget.
+- **Correct an expense:** edit the original in your private budget. Edits to the Family copy may be overwritten.
+- **Stop sharing an expense:** remove the tag. The next run permanently deletes its Family copy.
+
+Dates, amounts, payees, notes, categories, and review status are copied. Missing categories are created in Family. Split and grouped expenses appear as individual line items. Attachments, recurring links, and other tags are not copied.
+
+After deleting an original transaction entirely, run this to remove its Family copy too:
+
+```sh
+npm start -- --full
+```
+
+It is also useful to run this occasionally to check all shared expenses.
+
+## If something goes wrong
+
+- **A key is missing:** enter the keys again in your terminal. Only include partners in `config.json` whose keys are available.
+- **A category conflicts:** follow the error message to rename or move the category in Family, then retry.
+- **Another run is active:** wait for it to finish, then retry.
+- **A run was interrupted:** run the same command again.
+- **You changed the Family budget or a payer’s account:** the tool stops to avoid mixing destinations. Restore the previous settings to continue your existing setup.
+
+Keep using the same Budget Bridge folder, and keep the `.lmbridge-state.json` file it creates so it can remember your progress.

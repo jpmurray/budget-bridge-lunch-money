@@ -116,9 +116,16 @@ export interface SyncLink {
   rootId: Id;
 }
 
+export interface SourceBinding {
+  familyBudgetId: Id;
+  familyAccountId: Id;
+  sharedTag: string;
+}
+
 export interface SourceState {
   cursor?: string;
   links: Record<string, SyncLink>;
+  binding?: SourceBinding;
 }
 
 export interface SyncState {

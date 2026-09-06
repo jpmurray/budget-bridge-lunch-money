@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, test } from "node:test";
@@ -94,12 +94,53 @@ describe("state", () => {
         partner1: {
           cursor: "2026-01-01",
           links: { "family-1": { familyId: 1, rootId: 2 } },
+          binding: { familyBudgetId: 3, familyAccountId: 4, sharedTag: "Shared" },
         },
       },
     };
     await saveState(path, state);
     assert.deepEqual(await loadState(path), state);
     assert.match(await readFile(path, "utf8"), /\n$/);
+  });
+
+  test("rejects invalid binding metadata", async () => {
+    const directory = await temporaryDirectory();
+    const path = join(directory, "state.json");
+    const base = {
+      version: 1,
+      sources: {
+        partner1: {
+          links: {},
+          binding: { familyBudgetId: 3, familyAccountId: 4, sharedTag: "Shared" },
+        },
+      },
+    };
+    for (const binding of [
+      { familyBudgetId: 0, familyAccountId: 4, sharedTag: "Shared" },
+      { familyBudgetId: 3, familyAccountId: -1, sharedTag: "Shared" },
+      { familyBudgetId: 3, familyAccountId: 4, sharedTag: "   " },
+    ]) {
+      await writeFile(
+        path,
+        JSON.stringify({ ...base, sources: { partner1: { links: {}, binding } } }),
+      );
+      await assert.rejects(loadState(path), /binding/);
+    }
+  });
+
+  test("writes state with mode 0600 on POSIX", async (t) => {
+    if (process.platform === "win32") {
+      t.skip("POSIX file permissions are not available on Windows");
+      return;
+    }
+    const directory = await temporaryDirectory();
+    const path = join(directory, "state.json");
+    const state: SyncState = { version: 1, sources: {} };
+    await saveState(path, state);
+    assert.equal((await stat(path)).mode & 0o777, 0o600);
+    await chmod(path, 0o644);
+    await saveState(path, state);
+    assert.equal((await stat(path)).mode & 0o777, 0o600);
   });
 
   test("fails clearly for corrupt state", async () => {

@@ -12,7 +12,7 @@ import {
   type UpdateTransactionsBody,
   type User,
 } from "@lunch-money/lunch-money-js-v2";
-
+import { abortError, defaultRequestScheduler, type RequestScheduler } from "./request-queue.js";
 import type {
   Category,
   CategoryWrite,
@@ -54,19 +54,39 @@ type CreateResponse = {
   >;
 };
 
-export type Sleep = (milliseconds: number) => Promise<void>;
+export type Sleep = (milliseconds: number, signal?: AbortSignal) => Promise<void>;
 export interface RetryingFetchOptions {
   sleep?: Sleep;
   fetch?: (input: Request) => Promise<Response>;
+  scheduler?: RequestScheduler;
+  signal?: AbortSignal;
   maxRetries?: number;
   baseDelayMs?: number;
+  timeoutMs?: number;
+  now?: () => number;
 }
 
 const TRANSACTION_PAGE_SIZE = 2_000;
 const DEFAULT_MAX_RETRIES = 3;
 const DEFAULT_BASE_DELAY_MS = 100;
-const defaultSleep: Sleep = (milliseconds) =>
-  new Promise((resolve) => setTimeout(resolve, milliseconds));
+const DEFAULT_TIMEOUT_MS = 30_000;
+const defaultSleep: Sleep = (milliseconds, signal) =>
+  new Promise((resolve, reject) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const onAbort = (): void => {
+      if (timer !== undefined) clearTimeout(timer);
+      reject(abortError());
+    };
+    if (signal?.aborted) {
+      onAbort();
+      return;
+    }
+    signal?.addEventListener("abort", onAbort, { once: true });
+    timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, milliseconds);
+  });
 
 /** Fetch wrapper used by the official SDK, with bounded transient retries. */
 export async function retryingFetch(
@@ -75,20 +95,37 @@ export async function retryingFetch(
 ): Promise<Response> {
   const options = typeof optionsOrSleep === "function" ? { sleep: optionsOrSleep } : optionsOrSleep;
   const sleep = options.sleep ?? defaultSleep;
-  const fetch = options.fetch ?? globalThis.fetch;
+  const fetch = options.fetch ?? ((request: Request) => globalThis.fetch(request));
   const maxRetries = options.maxRetries ?? DEFAULT_MAX_RETRIES;
   const baseDelayMs = options.baseDelayMs ?? DEFAULT_BASE_DELAY_MS;
+  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const scheduler = options.scheduler ?? (options.fetch ? undefined : defaultRequestScheduler);
   const pristine = input.clone();
+  const linked = combineSignals(pristine.signal, options.signal);
+  const signal = linked.signal;
 
-  for (let retry = 0; ; retry += 1) {
-    try {
-      const response = await fetch(pristine.clone());
-      if (!retryable(response.status) || retry >= maxRetries) return response;
-      await sleep(retryAfter(response) ?? baseDelayMs * 2 ** retry);
-    } catch (error) {
-      if (isAbortError(error) || retry >= maxRetries) throw error;
-      await sleep(baseDelayMs * 2 ** retry);
+  try {
+    for (let retry = 0; ; retry += 1) {
+      try {
+        const run = () =>
+          fetchWithDeadline(pristine.clone(), fetch, signal, timeoutMs, (response) => {
+            scheduler?.observeResponse(response);
+          });
+        const response = scheduler ? await scheduler.schedule(run, signal) : await run();
+        if (!retryable(response.status) || retry >= maxRetries) return response;
+        await sleepWithSignal(
+          retryAfter(response, options.now ?? Date.now) ?? baseDelayMs * 2 ** retry,
+          sleep,
+          signal,
+        );
+      } catch (error) {
+        if (isAbortError(error) || error instanceof RequestTimeoutError || retry >= maxRetries)
+          throw error;
+        await sleepWithSignal(baseDelayMs * 2 ** retry, sleep, signal);
+      }
     }
+  } finally {
+    linked.cleanup();
   }
 }
 
@@ -96,13 +133,166 @@ function retryable(status: number): boolean {
   return status === 429 || (status >= 500 && status <= 599);
 }
 
-function retryAfter(response: Response): number | undefined {
+function retryAfter(response: Response, now: () => number): number | undefined {
   const value = response.headers.get("Retry-After");
   if (value === null) return undefined;
   const seconds = Number(value.trim());
   if (Number.isFinite(seconds) && seconds >= 0) return seconds * 1_000;
   const date = Date.parse(value);
-  return Number.isNaN(date) ? undefined : Math.max(0, date - Date.now());
+  return Number.isNaN(date) ? undefined : Math.max(0, date - now());
+}
+
+export class RequestTimeoutError extends Error {
+  readonly name = "RequestTimeoutError";
+
+  constructor(message = "The request timed out") {
+    super(message);
+  }
+}
+
+async function fetchWithDeadline(
+  input: Request,
+  fetch: (input: Request) => Promise<Response>,
+  callerSignal: AbortSignal | undefined,
+  timeoutMs: number,
+  onHeaders: (response: Response) => void,
+): Promise<Response> {
+  const controller = new AbortController();
+  if (callerSignal?.aborted) throw abortError();
+  let timedOut = false;
+  let cancelled = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let removeCallerAbort: (() => void) | undefined;
+  let fail!: Promise<never>;
+
+  fail = new Promise<never>((_, reject) => {
+    const onCallerAbort = (): void => {
+      cancelled = true;
+      controller.abort();
+      reject(abortError());
+    };
+    if (callerSignal) {
+      if (callerSignal.aborted) {
+        onCallerAbort();
+      } else {
+        callerSignal.addEventListener("abort", onCallerAbort, { once: true });
+        removeCallerAbort = () => callerSignal.removeEventListener("abort", onCallerAbort);
+      }
+    }
+    if (timeoutMs >= 0 && !callerSignal?.aborted) {
+      timer = setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+        reject(new RequestTimeoutError());
+      }, timeoutMs);
+    }
+  });
+
+  const request = new Request(input, { signal: controller.signal });
+  const rawPromise = Promise.resolve().then(() => fetch(request));
+  rawPromise.then(
+    (response) => {
+      if (timedOut || cancelled) void response.body?.cancel().catch(() => undefined);
+    },
+    () => undefined,
+  );
+  try {
+    const response = await Promise.race([rawPromise, fail]);
+    onHeaders(response);
+    if (response.body === null) {
+      return new Response(undefined, {
+        status: response.status,
+        statusText: response.statusText,
+        headers: response.headers,
+      });
+    }
+    const reader = response.body.getReader();
+    const bodyPromise = readBody(reader);
+    bodyPromise.catch(() => undefined);
+    try {
+      const body = await Promise.race([bodyPromise, fail]);
+      const bodyAllowed =
+        response.status !== 204 && response.status !== 205 && response.status !== 304;
+      return new Response(bodyAllowed ? body : undefined, {
+        status: response.status,
+        statusText: response.statusText,
+        headers: response.headers,
+      });
+    } catch (error) {
+      if (timedOut || cancelled) void reader.cancel().catch(() => undefined);
+      throw error;
+    }
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+    removeCallerAbort?.();
+  }
+}
+
+async function sleepWithSignal(
+  milliseconds: number,
+  sleep: Sleep,
+  signal: AbortSignal | undefined,
+): Promise<void> {
+  if (milliseconds <= 0) {
+    if (signal?.aborted) throw abortError();
+    return;
+  }
+  if (!signal) {
+    await sleep(milliseconds);
+    return;
+  }
+  if (signal.aborted) throw abortError();
+  let remove: (() => void) | undefined;
+  const aborted = new Promise<never>((_, reject) => {
+    const onAbort = (): void => reject(abortError());
+    signal.addEventListener("abort", onAbort, { once: true });
+    remove = () => signal.removeEventListener("abort", onAbort);
+  });
+  try {
+    await Promise.race([sleep(milliseconds, signal), aborted]);
+  } finally {
+    remove?.();
+  }
+}
+
+function combineSignals(
+  first: AbortSignal,
+  second: AbortSignal | undefined,
+): { signal: AbortSignal; cleanup: () => void } {
+  if (!second || first === second) return { signal: first, cleanup: () => undefined };
+  const controller = new AbortController();
+  const abort = (): void => controller.abort();
+  if (first.aborted || second.aborted) {
+    abort();
+    return { signal: controller.signal, cleanup: () => undefined };
+  }
+  first.addEventListener("abort", abort, { once: true });
+  second.addEventListener("abort", abort, { once: true });
+  return {
+    signal: controller.signal,
+    cleanup: () => {
+      first.removeEventListener("abort", abort);
+      second.removeEventListener("abort", abort);
+    },
+  };
+}
+
+async function readBody(reader: ReadableStreamDefaultReader<Uint8Array>): Promise<ArrayBuffer> {
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const result = await reader.read();
+    if (result.done) break;
+    chunks.push(result.value);
+    size += result.value.byteLength;
+  }
+  const body = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    body.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return body.buffer;
 }
 
 function isAbortError(error: unknown): boolean {

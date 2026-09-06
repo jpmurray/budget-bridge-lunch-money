@@ -7,6 +7,7 @@ import type {
   Id,
   LunchMoneyApi,
   SourceConfig,
+  SyncOperation,
   SyncState,
   Transaction,
   TransactionFilters,
@@ -72,6 +73,12 @@ class FakeApi implements LunchMoneyApi {
       if (
         filters?.updated_since !== undefined &&
         transaction.updated_at < String(filters.updated_since)
+      )
+        return false;
+      if (
+        filters?.include_group_children !== true &&
+        transaction.group_parent_id !== null &&
+        transaction.group_parent_id !== undefined
       )
         return false;
       return true;
@@ -268,6 +275,287 @@ test("full run removes a family copy whose source transaction disappeared", asyn
     family.transactionsData.filter((item) => !family.deleted.includes(item.id)).length,
     0,
   );
+});
+
+test("full Family scans include grouped children so orphaned copies are removed", async () => {
+  const source = new FakeApi(10);
+  source.transactionsData = [tx(7)];
+  const family = new FakeApi(99);
+  const first = await syncAll(family, [{ config: config(50), api: source }], initialState());
+  const copy = family.transactionsData.find((item) => item.external_id === "lmbridge:10:7");
+  assert.ok(copy);
+  copy.group_parent_id = 900;
+  source.transactionsData = [];
+
+  const result = await syncAll(family, [{ config: config(50), api: source }], first.state, {
+    full: true,
+  });
+
+  assert.equal(result.stats.deleted, 1);
+  assert.deepEqual(family.transactionCalls.at(-1), {
+    manual_account_id: 50,
+    include_group_children: true,
+  });
+});
+
+test("rejects changed destinations before any mutation in every run mode", async () => {
+  const source = new FakeApi(10);
+  source.transactionsData = [tx(7)];
+  const originalFamily = new FakeApi(99);
+  const first = await syncAll(
+    originalFamily,
+    [{ config: config(50), api: source }],
+    initialState(),
+  );
+
+  for (const options of [{}, { full: true }, { dryRun: true }]) {
+    const family = new FakeApi(100);
+    await assert.rejects(
+      syncAll(family, [{ config: config(50), api: source }], first.state, options),
+      /Family budget.*separate --state/,
+    );
+    assert.equal(family.created.length, 0);
+    assert.equal(family.updated.length, 0);
+    assert.equal(family.deleted.length, 0);
+  }
+
+  for (const options of [{}, { full: true }, { dryRun: true }]) {
+    const family = new FakeApi(99);
+    await assert.rejects(
+      syncAll(
+        family,
+        [{ config: { ...config(51), name: "changed-account" }, api: source }],
+        first.state,
+        options,
+      ),
+      /manual account.*separate --state/,
+    );
+    assert.equal(family.created.length, 0);
+    assert.equal(family.updated.length, 0);
+    assert.equal(family.deleted.length, 0);
+  }
+});
+
+test("a later destination mismatch prevents earlier sources from mutating", async () => {
+  const one = new FakeApi(10);
+  one.transactionsData = [tx(7)];
+  const two = new FakeApi(20);
+  two.transactionsData = [tx(8)];
+  const family = new FakeApi(99);
+  const first = await syncAll(
+    family,
+    [
+      { config: config(50), api: one },
+      { config: { ...config(60), name: "second" }, api: two },
+    ],
+    initialState(),
+  );
+  const created = family.created.length;
+  one.transactionsData = [tx(7, { amount: "13.00", updated_at: "2026-01-03T00:00:00Z" })];
+
+  await assert.rejects(
+    syncAll(
+      family,
+      [
+        { config: config(50), api: one },
+        { config: { ...config(61), name: "second" }, api: two },
+      ],
+      first.state,
+      { full: true },
+    ),
+    /manual account.*separate --state/,
+  );
+  assert.equal(family.created.length, created);
+  assert.equal(family.updated.length, 0);
+  assert.equal(family.deleted.length, 0);
+});
+
+test("legacy state forces one full run and then becomes incremental", async () => {
+  const source = new FakeApi(10);
+  source.transactionsData = [tx(7)];
+  const family = new FakeApi(99);
+  const legacy: SyncState = {
+    version: 1,
+    sources: { "10": { cursor: "2026-01-01T00:00:00Z", links: {} } },
+  };
+  const first = await syncAll(family, [{ config: config(50), api: source }], legacy, {
+    now: new Date("2026-01-03T00:00:00Z"),
+  });
+  assert.equal(source.transactionCalls[0]?.tag_id, 1);
+  assert.equal(source.transactionCalls[0]?.updated_since, undefined);
+  assert.deepEqual(first.state.sources["10"]?.binding, {
+    familyBudgetId: 99,
+    familyAccountId: 50,
+    sharedTag: "Shared",
+  });
+
+  source.transactionsData = [tx(7, { amount: "13.00", updated_at: "2026-01-03T00:00:00Z" })];
+  const second = await syncAll(family, [{ config: config(50), api: source }], first.state, {
+    now: new Date("2026-01-04T00:00:00Z"),
+  });
+  assert.equal(source.transactionCalls[1]?.updated_since, "2026-01-02T23:59:59.000Z");
+  assert.equal(second.stats.updated, 1);
+});
+
+test("fresh and legacy partial checkpoints bind the destination without a cursor", async () => {
+  for (const legacy of [false, true]) {
+    const source = new FakeApi(10);
+    source.transactionsData = Array.from({ length: 101 }, (_, index) =>
+      tx(index + 1, { updated_at: "2026-01-03T00:00:00Z" }),
+    );
+    const family = new FakeApi(99);
+    family.failCreateBatch = 2;
+    const state: SyncState = legacy
+      ? { version: 1, sources: { "10": { cursor: "2026-01-01T00:00:00Z", links: {} } } }
+      : initialState();
+    const checkpoints: SyncState[] = [];
+    await assert.rejects(
+      syncAll(family, [{ config: config(50), api: source }], state, {
+        now: new Date("2026-01-04T00:00:00Z"),
+        onCheckpoint: async (snapshot) => {
+          checkpoints.push(snapshot);
+        },
+      }),
+      /injected create/,
+    );
+    assert.equal(checkpoints.length, 1);
+    assert.deepEqual(checkpoints[0]?.sources["10"]?.binding, {
+      familyBudgetId: 99,
+      familyAccountId: 50,
+      sharedTag: "Shared",
+    });
+    assert.equal(checkpoints[0]?.sources["10"]?.cursor, undefined);
+  }
+});
+
+test("a changed sharing tag reconciles fully and binds only after success", async () => {
+  const source = new FakeApi(10);
+  source.transactionsData = [tx(7)];
+  const family = new FakeApi(99);
+  const first = await syncAll(family, [{ config: config(50), api: source }], initialState());
+  source.tagData = [{ id: 2, name: "Household" }];
+  source.transactionsData = [tx(8, { tag_ids: [2] })];
+  family.failCreateBatch = 2;
+
+  await assert.rejects(
+    syncAll(family, [{ config: config(50), api: source }], first.state, {
+      sharedTag: "Household",
+      onCheckpoint: async () => undefined,
+    }),
+    /injected create/,
+  );
+  assert.equal(first.state.sources["10"]?.binding?.sharedTag, "Shared");
+  assert.equal(first.state.sources["10"]?.cursor !== undefined, true);
+
+  delete family.failCreateBatch;
+  const retry = await syncAll(family, [{ config: config(50), api: source }], first.state, {
+    sharedTag: "Household",
+  });
+  assert.equal(retry.stats.created, 1);
+  assert.equal(retry.stats.deleted, 1);
+  assert.equal(retry.state.sources["10"]?.binding?.sharedTag, "Household");
+  assert.equal(source.transactionCalls.at(-1)?.tag_id, 2);
+});
+
+test("a case-only sharing tag change remains incremental", async () => {
+  const source = new FakeApi(10);
+  source.transactionsData = [tx(7)];
+  const family = new FakeApi(99);
+  const first = await syncAll(family, [{ config: config(50), api: source }], initialState(), {
+    now: new Date("2026-01-03T00:00:00Z"),
+  });
+  source.transactionsData = [tx(7, { amount: "13.00", updated_at: "2026-01-03T00:00:00Z" })];
+  const second = await syncAll(family, [{ config: config(50), api: source }], first.state, {
+    sharedTag: "sHaReD",
+    now: new Date("2026-01-04T00:00:00Z"),
+  });
+  assert.equal(source.transactionCalls[1]?.updated_since, "2026-01-02T23:59:59.000Z");
+  assert.equal(source.transactionCalls[1]?.tag_id, undefined);
+  assert.equal(second.stats.updated, 1);
+});
+
+test("a failed tag migration retries fully or reverts without becoming incremental", async () => {
+  for (const retryTag of ["Shared", "Household"] as const) {
+    const source = new FakeApi(10);
+    source.transactionsData = [tx(7)];
+    const family = new FakeApi(99);
+    const first = await syncAll(family, [{ config: config(50), api: source }], initialState());
+
+    source.tagData = [{ id: 2, name: "Household" }];
+    source.transactionsData = Array.from({ length: 101 }, (_, index) =>
+      tx(index + 8, { tag_ids: [2] }),
+    );
+    family.failCreateBatch = 3;
+    const checkpoints: SyncState[] = [];
+    await assert.rejects(
+      syncAll(family, [{ config: config(50), api: source }], first.state, {
+        sharedTag: "Household",
+        onCheckpoint: async (snapshot) => {
+          checkpoints.push(snapshot);
+        },
+      }),
+      /injected create/,
+    );
+    assert.equal(checkpoints.length, 1);
+    assert.equal(checkpoints[0]?.sources["10"]?.binding?.sharedTag, "Shared");
+    assert.equal(checkpoints[0]?.sources["10"]?.cursor, undefined);
+
+    delete family.failCreateBatch;
+    if (retryTag === "Shared") {
+      source.tagData = [{ id: 1, name: "Shared" }];
+      source.transactionsData = [tx(7)];
+    }
+    const retry = await syncAll(
+      family,
+      [{ config: config(50), api: source }],
+      checkpoints[0] as SyncState,
+      { sharedTag: retryTag },
+    );
+    assert.equal(source.transactionCalls.at(-1)?.updated_since, undefined);
+    assert.equal(source.transactionCalls.at(-1)?.tag_id, retryTag === "Shared" ? 1 : 2);
+    if (retryTag === "Shared") {
+      assert.equal(retry.stats.deleted, 100);
+      assert.equal(
+        family.transactionsData.filter((item) => !family.deleted.includes(item.id)).length,
+        1,
+      );
+      assert.equal(retry.state.sources["10"]?.binding?.sharedTag, "Shared");
+    } else {
+      assert.equal(retry.stats.created, 1);
+      assert.equal(retry.stats.deleted, 1);
+      assert.equal(retry.state.sources["10"]?.binding?.sharedTag, "Household");
+      assert.equal(retry.state.sources["10"]?.cursor !== undefined, true);
+      assert.equal(
+        family.transactionsData.filter((item) => !family.deleted.includes(item.id)).length,
+        101,
+      );
+    }
+  }
+});
+
+test("changed-tag dry runs plan reconciliation without changing state or APIs", async () => {
+  const source = new FakeApi(10);
+  source.transactionsData = [tx(7)];
+  const family = new FakeApi(99);
+  const first = await syncAll(family, [{ config: config(50), api: source }], initialState());
+  source.tagData = [{ id: 2, name: "Household" }];
+  source.transactionsData = [tx(8, { tag_ids: [2] })];
+  const inputState = structuredClone(first.state);
+  const familyBefore = structuredClone(family.transactionsData);
+  const operations: SyncOperation[] = [];
+  const result = await syncAll(family, [{ config: config(50), api: source }], inputState, {
+    sharedTag: "Household",
+    dryRun: true,
+    onOperation: (operation) => operations.push(operation),
+  });
+  assert.ok(operations.some((operation) => operation.kind === "create"));
+  assert.ok(operations.some((operation) => operation.kind === "delete"));
+  assert.deepEqual(result.state, inputState);
+  assert.deepEqual(inputState, first.state);
+  assert.deepEqual(family.transactionsData, familyBefore);
+  assert.equal(family.created.length, 1);
+  assert.equal(family.updated.length, 0);
+  assert.equal(family.deleted.length, 0);
 });
 
 test("never mutates a linked Family transaction after ownership changes", async () => {
@@ -737,7 +1025,13 @@ test("adopts duplicate create outcomes and records the link", async () => {
   family.adoptExternalIds.add("lmbridge:10:7");
   const state = {
     version: 1 as const,
-    sources: { "10": { cursor: "2026-01-01T00:00:00Z", links: {} } },
+    sources: {
+      "10": {
+        cursor: "2026-01-01T00:00:00Z",
+        links: {},
+        binding: { familyBudgetId: 99, familyAccountId: 50, sharedTag: "Shared" },
+      },
+    },
   };
   const result = await syncAll(family, [{ config: config(50), api: source }], state);
   assert.equal(result.stats.adopted, 1);
@@ -763,7 +1057,13 @@ test("reconciles a stale adopted copy before recording the link", async () => {
   family.adoptExternalIds.add("lmbridge:10:7");
   const state = {
     version: 1 as const,
-    sources: { "10": { cursor: "2026-01-01T00:00:00Z", links: {} } },
+    sources: {
+      "10": {
+        cursor: "2026-01-01T00:00:00Z",
+        links: {},
+        binding: { familyBudgetId: 99, familyAccountId: 50, sharedTag: "Shared" },
+      },
+    },
   };
 
   const result = await syncAll(family, [{ config: config(50), api: source }], state);
@@ -791,7 +1091,13 @@ test("never links or modifies an adopted transaction outside the configured acco
   family.adoptExternalIds.add("lmbridge:10:7");
   const state = {
     version: 1 as const,
-    sources: { "10": { cursor: "2026-01-01T00:00:00Z", links: {} } },
+    sources: {
+      "10": {
+        cursor: "2026-01-01T00:00:00Z",
+        links: {},
+        binding: { familyBudgetId: 99, familyAccountId: 50, sharedTag: "Shared" },
+      },
+    },
   };
   const checkpoints: SyncState[] = [];
 
@@ -822,7 +1128,13 @@ test("failed adopted reconciliation leaves the cursor and link retryable", async
   family.failUpdateBatch = 1;
   const state = {
     version: 1 as const,
-    sources: { "10": { cursor: "2026-01-01T00:00:00Z", links: {} } },
+    sources: {
+      "10": {
+        cursor: "2026-01-01T00:00:00Z",
+        links: {},
+        binding: { familyBudgetId: 99, familyAccountId: 50, sharedTag: "Shared" },
+      },
+    },
   };
   const checkpoints: SyncState[] = [];
 
@@ -837,6 +1149,7 @@ test("failed adopted reconciliation leaves the cursor and link retryable", async
   assert.deepEqual(state.sources["10"], {
     cursor: "2026-01-01T00:00:00Z",
     links: {},
+    binding: { familyBudgetId: 99, familyAccountId: 50, sharedTag: "Shared" },
   });
   assert.equal(checkpoints.length, 0);
 

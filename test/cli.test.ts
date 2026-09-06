@@ -96,6 +96,9 @@ test("dry-run prints operations and never checkpoints or saves state", async () 
       saveState: async () => {
         saves += 1;
       },
+      acquireStateLock: async () => {
+        throw new Error("dry-run must not acquire a state lock");
+      },
       createApi: () => ({}) as LunchMoneyApi,
       syncAll: async (_family, _sources, _state, options) => {
         callbackWasSet = options.onCheckpoint !== undefined;
@@ -114,6 +117,25 @@ test("dry-run prints operations and never checkpoints or saves state", async () 
     assert.equal(callbackWasSet, false);
     assert.match(output[0] ?? "", /^PLAN partner1 create /);
     assert.match(output.at(-1) ?? "", /^Dry run: 1 created/);
+  } finally {
+    console.log = originalLog;
+  }
+});
+
+test("help does not load configuration or acquire a state lock", async () => {
+  const output: string[] = [];
+  const originalLog = console.log;
+  console.log = (...args: unknown[]) => output.push(args.join(" "));
+  try {
+    await runCli(["--help"], {
+      loadConfig: async () => {
+        throw new Error("help must not load config");
+      },
+      acquireStateLock: async () => {
+        throw new Error("help must not acquire a state lock");
+      },
+    });
+    assert.match(output[0] ?? "", /Usage: lmbridge/);
   } finally {
     console.log = originalLog;
   }
@@ -183,6 +205,7 @@ test("real runs persist progressive checkpoints but not a failed final state", a
       saveState: async (_path, savedState) => {
         saved.push(savedState);
       },
+      acquireStateLock: async () => async () => {},
       createApi: () => ({}) as LunchMoneyApi,
       syncAll: async (_family, _sources, _state, options) => {
         await options.onCheckpoint?.(checkpointOne);
@@ -194,4 +217,106 @@ test("real runs persist progressive checkpoints but not a failed final state", a
   );
 
   assert.deepEqual(saved, [checkpointOne, checkpointTwo]);
+});
+
+test("real runs hold the state lock from before load through final save", async () => {
+  const events: string[] = [];
+  const state: SyncState = { version: 1, sources: {} };
+  const config: Config = { familyToken: "family", sharedTag: "Shared", sources: [] };
+  const stats: SyncStats = {
+    created: 0,
+    adopted: 0,
+    updated: 0,
+    deleted: 0,
+    unchanged: 0,
+    categories: 0,
+  };
+
+  await runCli([], {
+    loadConfig: async () => config,
+    acquireStateLock: async () => {
+      events.push("acquire");
+      return async () => {
+        events.push("release");
+      };
+    },
+    loadState: async () => {
+      events.push("load");
+      return state;
+    },
+    createApi: () => ({}) as LunchMoneyApi,
+    syncAll: async () => {
+      events.push("sync");
+      return { state, stats };
+    },
+    saveState: async () => {
+      events.push("save");
+    },
+  });
+
+  assert.deepEqual(events, ["acquire", "load", "sync", "save", "release"]);
+});
+
+test("a busy state lock prevents state reads and API creation", async () => {
+  const config: Config = { familyToken: "family", sharedTag: "Shared", sources: [] };
+  await assert.rejects(
+    runCli([], {
+      loadConfig: async () => config,
+      acquireStateLock: async () => {
+        throw new Error("State is locked by another lmbridge process; wait and retry.");
+      },
+      loadState: async () => {
+        throw new Error("state must not be read");
+      },
+      createApi: () => {
+        throw new Error("API must not be created");
+      },
+      syncAll: async () => {
+        throw new Error("sync must not run");
+      },
+      saveState: async () => {
+        throw new Error("state must not be saved");
+      },
+    }),
+    /State is locked by another lmbridge process/,
+  );
+});
+
+test("real runs release the lock when loading, syncing, or saving fails", async () => {
+  const config: Config = { familyToken: "family", sharedTag: "Shared", sources: [] };
+  const state: SyncState = { version: 1, sources: {} };
+  const stats: SyncStats = {
+    created: 0,
+    adopted: 0,
+    updated: 0,
+    deleted: 0,
+    unchanged: 0,
+    categories: 0,
+  };
+
+  for (const stage of ["load", "sync", "save"] as const) {
+    let releases = 0;
+    await assert.rejects(
+      runCli([], {
+        loadConfig: async () => config,
+        acquireStateLock: async () => async () => {
+          releases += 1;
+        },
+        loadState: async () => {
+          if (stage === "load") throw new Error("load failed");
+          return state;
+        },
+        createApi: () => ({}) as LunchMoneyApi,
+        syncAll: async () => {
+          if (stage === "sync") throw new Error("sync failed");
+          return { state, stats };
+        },
+        saveState: async () => {
+          if (stage === "save") throw new Error("save failed");
+        },
+      }),
+      new RegExp(`${stage} failed`),
+    );
+    assert.equal(releases, 1, `release count for ${stage}`);
+  }
 });
