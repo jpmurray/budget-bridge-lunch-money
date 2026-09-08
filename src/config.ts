@@ -1,12 +1,8 @@
-import { readFile } from "node:fs/promises";
+import type { Environment } from "./env.js";
 import type { Config, SourceConfig } from "./types.js";
 
-type Environment = Record<string, string | undefined>;
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
-
-const configError = (message: string): Error => new Error(`Invalid config: ${message}`);
+const configError = (message: string): Error =>
+  new Error(`Invalid environment configuration: ${message}`);
 
 const requiredEnvironmentValue = (env: Environment, key: string): string => {
   const value = env[key];
@@ -18,56 +14,49 @@ const requiredEnvironmentValue = (env: Environment, key: string): string => {
 
 const environmentAccountId = (env: Environment, key: string): number => {
   const value = requiredEnvironmentValue(env, key);
-  const accountId = Number(value.trim());
-  if (!/^[0-9]+$/.test(value.trim()) || !Number.isSafeInteger(accountId) || accountId <= 0) {
-    throw configError(`environment variable '${key}' must be a positive safe integer`);
+  const normalized = value.trim();
+  const accountId = Number(normalized);
+  if (!/^[0-9]+$/.test(normalized) || !Number.isSafeInteger(accountId) || accountId <= 0) {
+    throw configError(`environment variable '${key}' must be a positive decimal safe integer`);
   }
   return accountId;
 };
 
-export async function loadConfig(path: string, env: Environment): Promise<Config> {
-  const text = await readFile(path, "utf8");
-  let value: unknown;
-  try {
-    value = JSON.parse(text);
-  } catch {
-    throw configError("file is not valid JSON");
+const hasEnvironmentValue = (env: Environment, key: string): boolean => {
+  const value = env[key];
+  return typeof value === "string" && value.trim() !== "";
+};
+
+const source = (
+  env: Environment,
+  name: string,
+  tokenKey: string,
+  accountIdKey: string,
+): SourceConfig => ({
+  name,
+  token: requiredEnvironmentValue(env, tokenKey),
+  familyAccountId: environmentAccountId(env, accountIdKey),
+});
+
+/** Build the bridge configuration exclusively from one explicitly parsed environment file. */
+export function loadConfig(env: Environment): Config {
+  const sources: SourceConfig[] = [
+    source(env, "partner1", "LM_PARTNER1_TOKEN", "LM_PARTNER1_FAMILY_ACCOUNT_ID"),
+  ];
+
+  const partner2Token = hasEnvironmentValue(env, "LM_PARTNER2_TOKEN");
+  const partner2AccountId = hasEnvironmentValue(env, "LM_PARTNER2_FAMILY_ACCOUNT_ID");
+  if (partner2Token !== partner2AccountId) {
+    const missingKey = partner2Token ? "LM_PARTNER2_FAMILY_ACCOUNT_ID" : "LM_PARTNER2_TOKEN";
+    throw configError(`environment variable '${missingKey}' is missing or empty`);
+  }
+  if (partner2Token && partner2AccountId) {
+    sources.push(source(env, "partner2", "LM_PARTNER2_TOKEN", "LM_PARTNER2_FAMILY_ACCOUNT_ID"));
   }
 
-  if (!isRecord(value)) throw configError("expected a JSON object");
-  if (typeof value.familyTokenEnv !== "string" || value.familyTokenEnv.trim() === "") {
-    throw configError("familyTokenEnv must be a nonempty string");
-  }
-  if (typeof value.sharedTagEnv !== "string" || value.sharedTagEnv.trim() === "") {
-    throw configError("sharedTagEnv must be a nonempty string");
-  }
-  if (!Array.isArray(value.sources) || value.sources.length === 0) {
-    throw configError("sources must contain at least one source");
-  }
-
-  const sourceNames = new Set<string>();
-  const sources: SourceConfig[] = [];
-  for (const [index, source] of value.sources.entries()) {
-    if (!isRecord(source)) throw configError(`sources[${index}] must be an object`);
-    if (typeof source.name !== "string" || !/^[a-z0-9_-]+$/.test(source.name)) {
-      throw configError(`sources[${index}].name must match [a-z0-9_-]+`);
-    }
-    if (sourceNames.has(source.name)) throw configError(`duplicate source name '${source.name}'`);
-    sourceNames.add(source.name);
-    if (typeof source.tokenEnv !== "string" || source.tokenEnv.trim() === "") {
-      throw configError(`sources[${index}].tokenEnv must be a nonempty string`);
-    }
-    if (typeof source.familyAccountIdEnv !== "string" || source.familyAccountIdEnv.trim() === "") {
-      throw configError(`sources[${index}].familyAccountIdEnv must be a nonempty string`);
-    }
-
-    const token = requiredEnvironmentValue(env, source.tokenEnv);
-    const familyAccountId = environmentAccountId(env, source.familyAccountIdEnv);
-    sources.push({ name: source.name, token, familyAccountId });
-  }
-
-  const sharedTag = requiredEnvironmentValue(env, value.sharedTagEnv);
-  const familyToken = requiredEnvironmentValue(env, value.familyTokenEnv);
-
-  return { familyToken, sharedTag, sources };
+  return {
+    familyToken: requiredEnvironmentValue(env, "LM_FAMILY_TOKEN"),
+    sharedTag: requiredEnvironmentValue(env, "LM_SHARED_TAG"),
+    sources,
+  };
 }

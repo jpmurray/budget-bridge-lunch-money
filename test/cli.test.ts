@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test, { afterEach } from "node:test";
@@ -31,9 +31,9 @@ async function temporaryDirectory(): Promise<string> {
   return directory;
 }
 
-test("parses paths and all switches", () => {
+test("parses default and custom env paths with all switches", () => {
   assert.deepEqual(parseArguments([]), {
-    config: resolve("config.json"),
+    env: resolve(".env"),
     state: resolve(".lmbridge-state.json"),
     full: false,
     dryRun: false,
@@ -42,8 +42,8 @@ test("parses paths and all switches", () => {
   });
   assert.deepEqual(
     parseArguments([
-      "--config",
-      "settings/config.json",
+      "--env",
+      "settings/custom.env",
       "--state",
       "tmp/state.json",
       "--full",
@@ -52,7 +52,7 @@ test("parses paths and all switches", () => {
       "-h",
     ]),
     {
-      config: resolve("settings/config.json"),
+      env: resolve("settings/custom.env"),
       state: resolve("tmp/state.json"),
       full: true,
       dryRun: true,
@@ -62,9 +62,10 @@ test("parses paths and all switches", () => {
   );
 });
 
-test("rejects unknown switches and missing option paths", () => {
+test("rejects unknown switches, obsolete config option, and missing option paths", () => {
   assert.throws(() => parseArguments(["--wat"]), /Unknown argument: --wat/);
-  assert.throws(() => parseArguments(["--config"]), /--config needs a path/);
+  assert.throws(() => parseArguments(["--config", "config.json"]), /Unknown argument: --config/);
+  assert.throws(() => parseArguments(["--env"]), /--env needs a path/);
   assert.throws(() => parseArguments(["--state", "--full"]), /--state needs a path/);
 });
 
@@ -159,41 +160,26 @@ test("help does not load configuration or acquire a state lock", async () => {
   }
 });
 
-test("absolute custom config loads its adjacent dotenv file and ignores shell values", async () => {
+test("absolute custom env path loads from another cwd and ignores shell values", async () => {
   const directory = await temporaryDirectory();
-  const configPath = join(directory, "custom", "config.json");
-  await mkdir(join(directory, "custom"), { recursive: true });
+  const envPath = join(directory, "custom.env");
   await writeFile(
-    configPath,
-    JSON.stringify({
-      familyTokenEnv: "LM_TEST_FAMILY_TOKEN",
-      sharedTagEnv: "LM_TEST_SHARED_TAG",
-      sources: [
-        {
-          name: "partner1",
-          tokenEnv: "LM_TEST_PARTNER_TOKEN",
-          familyAccountIdEnv: "LM_TEST_PARTNER_ACCOUNT_ID",
-        },
-      ],
-    }),
-  );
-  await writeFile(
-    join(directory, "custom", ".env"),
-    "LM_TEST_FAMILY_TOKEN=family-from-file\nLM_TEST_SHARED_TAG=Shared\n" +
-      "LM_TEST_PARTNER_TOKEN=partner-from-file\nLM_TEST_PARTNER_ACCOUNT_ID=7\n",
+    envPath,
+    "LM_FAMILY_TOKEN=family-from-file\nLM_SHARED_TAG=Shared\n" +
+      "LM_PARTNER1_TOKEN=partner-from-file\nLM_PARTNER1_FAMILY_ACCOUNT_ID=7\n",
   );
 
   const keys = [
-    "LM_TEST_FAMILY_TOKEN",
-    "LM_TEST_SHARED_TAG",
-    "LM_TEST_PARTNER_TOKEN",
-    "LM_TEST_PARTNER_ACCOUNT_ID",
+    "LM_FAMILY_TOKEN",
+    "LM_SHARED_TAG",
+    "LM_PARTNER1_TOKEN",
+    "LM_PARTNER1_FAMILY_ACCOUNT_ID",
   ];
   const originals = keys.map((key) => process.env[key]);
-  process.env.LM_TEST_FAMILY_TOKEN = "family-from-shell";
-  process.env.LM_TEST_SHARED_TAG = "Wrong shell tag";
-  process.env.LM_TEST_PARTNER_TOKEN = "partner-from-shell";
-  process.env.LM_TEST_PARTNER_ACCOUNT_ID = "999";
+  process.env.LM_FAMILY_TOKEN = "family-from-shell";
+  process.env.LM_SHARED_TAG = "Wrong shell tag";
+  process.env.LM_PARTNER1_TOKEN = "partner-from-shell";
+  process.env.LM_PARTNER1_FAMILY_ACCOUNT_ID = "999";
   try {
     let received: { sharedTag: string | undefined; sources: Config["sources"] } | undefined;
     const createdTokens: string[] = [];
@@ -206,7 +192,7 @@ test("absolute custom config loads its adjacent dotenv file and ignores shell va
       unchanged: 0,
       categories: 0,
     };
-    await runCli(["--config", configPath, "--dry-run"], {
+    await runCli(["--env", envPath, "--dry-run"], {
       loadState: async () => state,
       createApi: (token) => {
         createdTokens.push(token);
@@ -236,34 +222,20 @@ test("absolute custom config loads its adjacent dotenv file and ignores shell va
 
 test("missing dotenv values fail before lock, state, or API side effects", async () => {
   const directory = await temporaryDirectory();
-  const configPath = join(directory, "config.json");
+  const envPath = join(directory, "missing-family.env");
   await writeFile(
-    configPath,
-    JSON.stringify({
-      familyTokenEnv: "LM_TEST_MISSING_FAMILY_TOKEN",
-      sharedTagEnv: "LM_TEST_SHARED_TAG",
-      sources: [
-        {
-          name: "partner1",
-          tokenEnv: "LM_TEST_PARTNER_TOKEN",
-          familyAccountIdEnv: "LM_TEST_PARTNER_ACCOUNT_ID",
-        },
-      ],
-    }),
-  );
-  await writeFile(
-    join(directory, ".env"),
-    "LM_TEST_SHARED_TAG=Shared\nLM_TEST_PARTNER_TOKEN=partner-from-file\n" +
-      "LM_TEST_PARTNER_ACCOUNT_ID=7\n",
+    envPath,
+    "LM_SHARED_TAG=Shared\nLM_PARTNER1_TOKEN=partner-from-file\n" +
+      "LM_PARTNER1_FAMILY_ACCOUNT_ID=7\n",
   );
 
-  const key = "LM_TEST_MISSING_FAMILY_TOKEN";
+  const key = "LM_FAMILY_TOKEN";
   const original = process.env[key];
   process.env[key] = "must-not-be-used";
   let sideEffects = 0;
   try {
     await assert.rejects(
-      runCli(["--config", configPath], {
+      runCli(["--env", envPath], {
         acquireStateLock: async () => {
           sideEffects += 1;
           throw new Error("lock must not be acquired");
@@ -293,27 +265,12 @@ test("missing dotenv values fail before lock, state, or API side effects", async
   }
 });
 
-test("a missing dotenv file fails before lock, state, or API side effects", async () => {
+test("a missing env file fails before lock, state, or API side effects", async () => {
   const directory = await temporaryDirectory();
-  const configPath = join(directory, "config.json");
-  await writeFile(
-    configPath,
-    JSON.stringify({
-      familyTokenEnv: "LM_TEST_FAMILY_TOKEN",
-      sharedTagEnv: "LM_TEST_SHARED_TAG",
-      sources: [
-        {
-          name: "partner1",
-          tokenEnv: "LM_TEST_PARTNER_TOKEN",
-          familyAccountIdEnv: "LM_TEST_PARTNER_ACCOUNT_ID",
-        },
-      ],
-    }),
-  );
-
+  const envPath = join(directory, "missing.env");
   let sideEffects = 0;
   await assert.rejects(
-    runCli(["--config", configPath], {
+    runCli(["--env", envPath], {
       acquireStateLock: async () => {
         sideEffects += 1;
         throw new Error("lock must not be acquired");
@@ -334,7 +291,7 @@ test("a missing dotenv file fails before lock, state, or API side effects", asyn
         sideEffects += 1;
       },
     }),
-    /Unable to read environment file.*\.env/,
+    /Unable to read environment file.*missing\.env/,
   );
   assert.equal(sideEffects, 0);
 });

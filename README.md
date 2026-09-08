@@ -1,110 +1,199 @@
-# Budget Bridge for Lunch Money
+# Lunch Money Budget Bridge
 
-Share selected expenses with your partner while keeping the rest of your budget private.
+**Share selected expenses with your partner without sharing your entire budget.**
 
-Add the `Shared` tag to a transaction in your private budget, then run Budget Bridge. It copies the expense into your shared budget under the person who paid. You can start with just your own private budget and add your partner later.
+Add the `Shared` tag to an expense in your private Lunch Money budget, then run Budget Bridge. It copies that expense into your shared **Family** budget under the person who paid.
 
-Budget Bridge is an unofficial community tool. It runs from your computer’s terminal.
+You can use Budget Bridge on your own first and add your partner later.
 
-## 1. Prepare your budgets
+> Budget Bridge is an unofficial community tool. It runs locally from your computer's terminal and is not affiliated with Lunch Money.
 
-In Lunch Money:
+## How it works
 
-1. Create or choose your shared budget. We call it **Family** below.
-2. Create a tag named **Shared** in each participating private budget.
-3. In Family, create a **manually managed Cash account** for each person, named something like **Paid by Partner 1** or **Paid by Partner 2**.
+- Each person keeps their own private Lunch Money budget.
+- Both people use a shared budget, called **Family** in this guide.
+- Family has a manual **Paid by...** account for each person.
+- Only posted transactions tagged `Shared` are copied.
+- Changes to the original expense are reflected the next time Budget Bridge runs.
 
-For each Cash account, set the starting balance to **0**, choose your usual currency, and leave **Do not track transactions** turned off.
+The **Paid by...** accounts show who paid for each shared expense. They do not expose your real bank balances or calculate how much you owe each other.
 
-These accounts show who paid. Their balances may become negative as expenses are copied. They do not show your real bank balances or calculate what you owe each other.
+## Before you start
 
-For privacy, each partner should have access only to their own private budget and Family. Use a computer you both trust to run the tool.
+You will need:
 
-## 2. Install and connect
+- [Node.js](https://nodejs.org/) 20 or newer
+- A private Lunch Money budget for each participating person
+- A shared Lunch Money budget for the household
+- A computer trusted by everyone whose API key will be stored on it
 
-You need Node.js 20 or newer. Open a terminal in the downloaded Budget Bridge folder and run:
+For genuine privacy, each person should have access only to their own private budget and the shared Family budget.
+
+## Set up Lunch Money
+
+### 1. Create the sharing tag
+
+In each participating private budget, create a tag named **Shared**.
+
+You can choose another name later by changing `LM_SHARED_TAG` in `.env`. Tag matching is not case-sensitive.
+
+### 2. Create the payer accounts
+
+In Family, create one **manually managed Cash account** for each person, such as:
+
+- **Paid by Partner 1**
+- **Paid by Partner 2**
+
+For each account:
+
+- Set the starting balance to **0**.
+- Choose your usual currency.
+- Leave **Do not track transactions** turned off.
+
+It is normal for these account balances to become negative as expenses are copied.
+
+## Install Budget Bridge
+
+Open a terminal in the downloaded Budget Bridge folder and run:
 
 ```sh
 npm install
-cp config.example.json config.json
 cp .env.example .env
 npm run build
 ```
 
-Create an [API key in Lunch Money](https://support.lunchmoney.app/miscellaneous/developer-api) for Family and for each participating private budget. Switch to the correct budget before creating each key.
+Budget Bridge is now installed, but it still needs your API keys and payer account IDs.
 
-Open `.env` and add the keys after the equals signs. The sharing tag defaults to `Shared`; change it there if you use another tag. Leave the account IDs blank for the moment.
+## Connect your budgets
+
+### 1. Create API keys
+
+Create an [API key in Lunch Money](https://support.lunchmoney.app/miscellaneous/developer-api) for:
+
+- Family
+- Partner 1's private budget
+- Partner 2's private budget, if participating
+
+Lunch Money keys belong to the budget that is open when you create them, so switch to the correct budget before creating each one.
+
+### 2. Fill in `.env`
+
+Open `.env` in a text editor and add the Family and Partner 1 API keys. Add Partner 2's key only if they are participating:
 
 ```dotenv
 LM_FAMILY_TOKEN=your-family-budget-key
 LM_SHARED_TAG=Shared
 LM_PARTNER1_TOKEN=your-private-budget-key
 LM_PARTNER1_FAMILY_ACCOUNT_ID=
-LM_PARTNER2_TOKEN=your-partners-private-budget-key
+# Optional Partner 2 settings:
+LM_PARTNER2_TOKEN=
 LM_PARTNER2_FAMILY_ACCOUNT_ID=
 ```
 
-If you are testing alone, leave both `LM_PARTNER2_…` values blank. Keep `.env` private; Budget Bridge reads it automatically and it is ignored by Git.
+Keep this file private. Budget Bridge reads it automatically, and Git is configured to ignore it.
 
-Next, find the account numbers for the **Paid by…** accounts in Family. This is a one-time lookup; replace `YOUR_FAMILY_API_KEY` directly in this command because `curl` does not load `.env`:
+### 3. Find the payer account IDs
+
+Run this one-time lookup for the manual accounts in Family. Replace `YOUR_FAMILY_API_KEY` directly in the command—`curl` does not read `.env`.
 
 ```sh
 curl -s https://api.lunchmoney.dev/v2/manual_accounts \
   -H "Authorization: Bearer YOUR_FAMILY_API_KEY"
 ```
 
-In the result, find each account by name and note its `id`. Put those numbers in `.env` as `LM_PARTNER1_FAMILY_ACCOUNT_ID` and, when configured, `LM_PARTNER2_FAMILY_ACCOUNT_ID`.
+Find each **Paid by...** account in the result and copy its `id` into `.env`:
 
-**Testing alone?** Remove the entire `partner2` entry from `sources`, including the comma between the two entries. You can add it back when your partner is ready.
+```dotenv
+LM_PARTNER1_FAMILY_ACCOUNT_ID=123456
+LM_PARTNER2_FAMILY_ACCOUNT_ID=789012
+```
 
-## 3. Preview your first sync
+### Using Budget Bridge on your own
 
-Tag a posted expense **Shared** in your private budget. Pending expenses are skipped until they post.
+If only Partner 1 is participating, leave both `LM_PARTNER2_...` values blank in `.env`. Fill in both values whenever Partner 2 is ready to participate.
 
-Preview the changes without applying them:
+## Preview your first sync
+
+In your private budget, add the **Shared** tag to a posted expense. Pending expenses are skipped until Lunch Money posts them.
+
+Preview what Budget Bridge plans to do:
 
 ```sh
 npm start -- --dry-run
 ```
 
-Check the preview, then copy the expenses into Family:
+A dry run reads your budgets but does not change Family or save sync progress.
+
+If the preview looks right, run the sync:
 
 ```sh
 npm start
 ```
 
+Budget Bridge will copy the expense and print a short summary.
+
 ## Everyday use
 
-Run `npm start` whenever you want to update Family. Changes are copied only when you run the tool.
+Run `npm start` whenever you want to bring Family up to date.
 
-If you use a scheduled-job runner, give it absolute paths so it does not depend on a working directory. For example:
+| What you want to do | What to do in your private budget |
+| --- | --- |
+| Share an expense | Add the `Shared` tag. |
+| Correct an expense | Edit the original expense. |
+| Stop sharing an expense | Remove the `Shared` tag. Its Family copy is permanently deleted on the next run. |
 
-```sh
-/usr/local/bin/node /absolute/path/to/budget-bridge/dist/src/cli.js --config /absolute/path/to/budget-bridge/config.json --state /absolute/path/to/budget-bridge/.lmbridge-state.json
-```
+The private-budget transaction remains the original. Changes made directly to its Family copy may be overwritten.
 
-Use that exact same `--state` path for manual and scheduled runs. The shared state file also ensures overlapping real runs use the same lock.
+### What gets copied
 
-- **Share an expense:** add the `Shared` tag in your private budget.
-- **Correct an expense:** edit the original in your private budget. Edits to the Family copy may be overwritten.
-- **Stop sharing an expense:** remove the tag. The next run permanently deletes its Family copy.
+Budget Bridge copies dates, amounts, currencies, payees, notes, categories, and review status. Missing categories are created in Family. Split and grouped expenses are copied as individual line items.
 
-Dates, amounts, payees, notes, categories, and review status are copied. Missing categories are created in Family. Split and grouped expenses appear as individual line items. Attachments, recurring links, and other tags are not copied.
+Attachments, recurring links, other tags, and pending transactions are not copied.
 
-After deleting an original transaction entirely, run this to remove its Family copy too:
+### After permanently deleting an original
+
+Lunch Money does not provide deleted transactions in its normal change feed. After permanently deleting an original expense, run a full audit so Budget Bridge can remove its Family copy:
 
 ```sh
 npm start -- --full
 ```
 
-It is also useful to run this occasionally to check all shared expenses.
+Running a full audit occasionally is also a useful consistency check.
+
+## Optional: run it on a schedule
+
+A scheduler may start commands from a different folder, so use absolute paths for the executable, environment file, and state file. For example:
+
+```sh
+/usr/local/bin/node /absolute/path/to/budget-bridge/dist/src/cli.js --env /absolute/path/to/budget-bridge/.env --state /absolute/path/to/budget-bridge/.lmbridge-state.json
+```
+
+Adjust those paths for your computer.
+
+**Always use the exact same state path for manual and scheduled runs.** The state file remembers sync progress and ensures overlapping real runs share the same lock. This project provides the command only; it does not create or configure a scheduled job.
+
+## Command reference
+
+Run options after `npm start --`:
+
+| Option | Purpose |
+| --- | --- |
+| `--dry-run` or `-n` | Preview changes without writing to Family or state. |
+| `--full` | Audit all shared expenses and find permanently deleted originals. |
+| `--verbose` or `-v` | Show individual operations during a real run. |
+| `--env PATH` | Load settings from another `.env` file. |
+| `--state PATH` | Use another sync state file. |
+| `--help` or `-h` | Show built-in help. |
+
+Verbose output can include payees and amounts, so treat those logs as private financial information.
 
 ## If something goes wrong
 
-- **A `.env` value is missing:** check the `.env` beside `config.json`. Family and every partner included in `config.json` need nonblank values.
-- **A category conflicts:** follow the error message to rename or move the category in Family, then retry.
+- **Budget Bridge says `.env` is missing:** confirm `.env` is in the folder where you run Budget Bridge, or pass its path with `--env`.
+- **A value is missing or invalid:** check that Family and Partner 1 have nonblank API keys and positive numeric account IDs. If Partner 2 is participating, both Partner 2 values are required.
+- **A category conflicts:** follow the error message to rename or move the category in Family, then try again.
 - **Another run is active:** wait for it to finish, then retry.
-- **A run was interrupted:** run the same command again.
-- **You changed the Family budget or a payer’s account:** the tool stops to avoid mixing destinations. Restore the previous settings to continue your existing setup.
+- **A run was interrupted:** run the same command again. Saved checkpoints let it continue safely.
+- **The Family budget or a payer account changed:** Budget Bridge stops before writing to the new destination. Restore the previous setting to continue, or start again with a separate state file.
 
-Keep using the same Budget Bridge folder, and keep the `.lmbridge-state.json` file it creates so it can remember your progress.
+Keep `.env` secret and keep `.lmbridge-state.json` so Budget Bridge can remember its progress.

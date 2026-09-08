@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-import { dirname, join, resolve } from "node:path";
+import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { LunchMoneyClientAdapter } from "./api.js";
 import { loadConfig } from "./config.js";
@@ -19,7 +19,7 @@ import type {
 } from "./types.js";
 
 export interface CliOptions {
-  config: string;
+  env: string;
   state: string;
   full: boolean;
   dryRun: boolean;
@@ -33,7 +33,7 @@ Copies Shared-tagged transactions from private Lunch Money budgets into Family.
 Normal runs use the saved update cursor; --full performs a complete audit.
 
 Options:
-  --config PATH  Read configuration from PATH (default: config.json)
+  --env PATH     Read environment variables from PATH (default: .env)
   --state PATH   Read and write sync state at PATH (default: .lmbridge-state.json)
   --full         Reconcile all source transactions, including permanent deletes
   --dry-run, -n  Print planned operations without changing Family or state
@@ -43,7 +43,7 @@ Options:
 
 /** Parse command-line arguments without doing I/O or terminating the process. */
 export function parseArguments(argv: string[]): CliOptions {
-  let config = "config.json";
+  let env = ".env";
   let state = ".lmbridge-state.json";
   let full = false;
   let dryRun = false;
@@ -68,11 +68,11 @@ export function parseArguments(argv: string[]): CliOptions {
       case "-v":
         verbose = true;
         break;
-      case "--config":
+      case "--env":
       case "--state": {
         const value = argv[index + 1];
         if (!value || value.startsWith("-")) throw new Error(`${argument} needs a path`);
-        if (argument === "--config") config = value;
+        if (argument === "--env") env = value;
         else state = value;
         index += 1;
         break;
@@ -82,7 +82,7 @@ export function parseArguments(argv: string[]): CliOptions {
     }
   }
 
-  return { config: resolve(config), state: resolve(state), full, dryRun, verbose, help };
+  return { env: resolve(env), state: resolve(state), full, dryRun, verbose, help };
 }
 
 function displayValue(value: unknown): string {
@@ -140,7 +140,7 @@ export interface CliDependencies {
 }
 
 const dependencies: CliDependencies = {
-  loadConfig: async (path) => loadConfig(path, await loadEnvironment(join(dirname(path), ".env"))),
+  loadConfig: async (path) => loadConfig(await loadEnvironment(path)),
   loadState,
   saveState,
   acquireStateLock,
@@ -160,7 +160,7 @@ export async function runCli(
   }
 
   const deps = { ...dependencies, ...injected };
-  const config = await deps.loadConfig(options.config);
+  const config = await deps.loadConfig(options.env);
   const releaseStateLock = options.dryRun ? undefined : await deps.acquireStateLock(options.state);
   try {
     const state = await deps.loadState(options.state);
