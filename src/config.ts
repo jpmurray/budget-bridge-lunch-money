@@ -8,7 +8,24 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 
 const configError = (message: string): Error => new Error(`Invalid config: ${message}`);
 
-export async function loadConfig(path: string, env: Environment = process.env): Promise<Config> {
+const requiredEnvironmentValue = (env: Environment, key: string): string => {
+  const value = env[key];
+  if (typeof value !== "string" || value.trim() === "") {
+    throw configError(`environment variable '${key}' is missing or empty`);
+  }
+  return value;
+};
+
+const environmentAccountId = (env: Environment, key: string): number => {
+  const value = requiredEnvironmentValue(env, key);
+  const accountId = Number(value.trim());
+  if (!/^[0-9]+$/.test(value.trim()) || !Number.isSafeInteger(accountId) || accountId <= 0) {
+    throw configError(`environment variable '${key}' must be a positive safe integer`);
+  }
+  return accountId;
+};
+
+export async function loadConfig(path: string, env: Environment): Promise<Config> {
   const text = await readFile(path, "utf8");
   let value: unknown;
   try {
@@ -21,8 +38,8 @@ export async function loadConfig(path: string, env: Environment = process.env): 
   if (typeof value.familyTokenEnv !== "string" || value.familyTokenEnv.trim() === "") {
     throw configError("familyTokenEnv must be a nonempty string");
   }
-  if (typeof value.sharedTag !== "string" || value.sharedTag.trim() === "") {
-    throw configError("sharedTag must be a nonempty string");
+  if (typeof value.sharedTagEnv !== "string" || value.sharedTagEnv.trim() === "") {
+    throw configError("sharedTagEnv must be a nonempty string");
   }
   if (!Array.isArray(value.sources) || value.sources.length === 0) {
     throw configError("sources must contain at least one source");
@@ -40,25 +57,17 @@ export async function loadConfig(path: string, env: Environment = process.env): 
     if (typeof source.tokenEnv !== "string" || source.tokenEnv.trim() === "") {
       throw configError(`sources[${index}].tokenEnv must be a nonempty string`);
     }
-    if (
-      typeof source.familyAccountId !== "number" ||
-      !Number.isSafeInteger(source.familyAccountId) ||
-      source.familyAccountId <= 0
-    ) {
-      throw configError(`sources[${index}].familyAccountId must be a positive integer`);
+    if (typeof source.familyAccountIdEnv !== "string" || source.familyAccountIdEnv.trim() === "") {
+      throw configError(`sources[${index}].familyAccountIdEnv must be a nonempty string`);
     }
 
-    const token = env[source.tokenEnv];
-    if (typeof token !== "string" || token.trim() === "") {
-      throw configError(`environment variable '${source.tokenEnv}' is missing or empty`);
-    }
-    sources.push({ name: source.name, token, familyAccountId: source.familyAccountId });
+    const token = requiredEnvironmentValue(env, source.tokenEnv);
+    const familyAccountId = environmentAccountId(env, source.familyAccountIdEnv);
+    sources.push({ name: source.name, token, familyAccountId });
   }
 
-  const familyToken = env[value.familyTokenEnv];
-  if (typeof familyToken !== "string" || familyToken.trim() === "") {
-    throw configError(`environment variable '${value.familyTokenEnv}' is missing or empty`);
-  }
+  const sharedTag = requiredEnvironmentValue(env, value.sharedTagEnv);
+  const familyToken = requiredEnvironmentValue(env, value.familyTokenEnv);
 
-  return { familyToken, sharedTag: value.sharedTag, sources };
+  return { familyToken, sharedTag, sources };
 }

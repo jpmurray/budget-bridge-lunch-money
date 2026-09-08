@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 
-import { resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { LunchMoneyClientAdapter } from "./api.js";
 import { loadConfig } from "./config.js";
+import { loadEnvironment } from "./env.js";
 import { acquireStateLock } from "./lock.js";
 import { loadState, saveState } from "./state.js";
 import { syncAll } from "./sync.js";
@@ -139,7 +140,7 @@ export interface CliDependencies {
 }
 
 const dependencies: CliDependencies = {
-  loadConfig,
+  loadConfig: async (path) => loadConfig(path, await loadEnvironment(join(dirname(path), ".env"))),
   loadState,
   saveState,
   acquireStateLock,

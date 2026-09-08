@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, test } from "node:test";
 import { loadConfig } from "../src/config.js";
+import { loadEnvironment } from "../src/env.js";
 import { loadState, saveState } from "../src/state.js";
 import type { SyncState } from "../src/types.js";
 
@@ -23,6 +24,49 @@ async function temporaryDirectory(): Promise<string> {
   return directory;
 }
 
+describe("loadEnvironment", () => {
+  test("parses one dotenv file without mutating process.env", async () => {
+    const directory = await temporaryDirectory();
+    const path = join(directory, ".env");
+    const key = "LM_TEST_DOTENV_UNIQUE_TOKEN";
+    const original = process.env[key];
+    delete process.env[key];
+    try {
+      await writeFile(path, `${key}=from-file\nQUOTED="hello world" # comment\n`);
+      assert.deepEqual(await loadEnvironment(path), {
+        [key]: "from-file",
+        QUOTED: "hello world",
+      });
+      assert.equal(process.env[key], undefined);
+    } finally {
+      if (original === undefined) delete process.env[key];
+      else process.env[key] = original;
+    }
+  });
+
+  test("reports missing and unreadable files with their paths", async () => {
+    const directory = await temporaryDirectory();
+    const missingPath = join(directory, "missing.env");
+    await assert.rejects(loadEnvironment(missingPath), (error: unknown) => {
+      assert.match(error instanceof Error ? error.message : String(error), new RegExp(missingPath));
+      return true;
+    });
+
+    const unreadablePath = join(directory, "unreadable.env");
+    await assert.rejects(
+      loadEnvironment(unreadablePath, async () => {
+        throw new Error("read failed SECRET=do-not-leak");
+      }),
+      (error: unknown) => {
+        const message = error instanceof Error ? error.message : String(error);
+        assert.match(message, new RegExp(unreadablePath));
+        assert.doesNotMatch(message, /SECRET|do-not-leak/);
+        return true;
+      },
+    );
+  });
+});
+
 describe("loadConfig", () => {
   test("resolves configured environment variables", async () => {
     const directory = await temporaryDirectory();
@@ -31,15 +75,23 @@ describe("loadConfig", () => {
       path,
       JSON.stringify({
         familyTokenEnv: "LM_FAMILY_TOKEN",
-        sharedTag: "Shared",
-        sources: [{ name: "partner1", tokenEnv: "LM_PARTNER1_TOKEN", familyAccountId: 123 }],
+        sharedTagEnv: "LM_SHARED_TAG",
+        sources: [
+          {
+            name: "partner1",
+            tokenEnv: "LM_PARTNER1_TOKEN",
+            familyAccountIdEnv: "LM_PARTNER1_FAMILY_ACCOUNT_ID",
+          },
+        ],
       }),
     );
 
     assert.deepEqual(
       await loadConfig(path, {
         LM_FAMILY_TOKEN: "family-secret",
+        LM_SHARED_TAG: "Shared",
         LM_PARTNER1_TOKEN: "source-secret",
+        LM_PARTNER1_FAMILY_ACCOUNT_ID: "123",
       }),
       {
         familyToken: "family-secret",
@@ -49,13 +101,53 @@ describe("loadConfig", () => {
     );
   });
 
+  test("loads a configured partner when another shell variable is absent", async () => {
+    const directory = await temporaryDirectory();
+    const configPath = join(directory, "config.json");
+    const envPath = join(directory, ".env");
+    await writeFile(
+      configPath,
+      JSON.stringify({
+        familyTokenEnv: "LM_FAMILY_TOKEN",
+        sharedTagEnv: "LM_SHARED_TAG",
+        sources: [
+          {
+            name: "partner1",
+            tokenEnv: "LM_PARTNER1_TOKEN",
+            familyAccountIdEnv: "LM_PARTNER1_FAMILY_ACCOUNT_ID",
+          },
+        ],
+      }),
+    );
+    await writeFile(
+      envPath,
+      "LM_FAMILY_TOKEN=family-secret\nLM_SHARED_TAG=Shared\nLM_PARTNER1_TOKEN=source-secret\n" +
+        "LM_PARTNER1_FAMILY_ACCOUNT_ID=123\n",
+    );
+
+    const env = await loadEnvironment(envPath);
+    assert.equal(env.LM_PARTNER2_TOKEN, undefined);
+    assert.equal(env.LM_PARTNER2_FAMILY_ACCOUNT_ID, undefined);
+    assert.deepEqual(await loadConfig(configPath, env), {
+      familyToken: "family-secret",
+      sharedTag: "Shared",
+      sources: [{ name: "partner1", token: "source-secret", familyAccountId: 123 }],
+    });
+  });
+
   test("rejects invalid config and missing environment values", async () => {
     const directory = await temporaryDirectory();
     const path = join(directory, "config.json");
     const base = {
       familyTokenEnv: "LM_FAMILY_TOKEN",
-      sharedTag: "Shared",
-      sources: [{ name: "partner1", tokenEnv: "LM_PARTNER1_TOKEN", familyAccountId: 123 }],
+      sharedTagEnv: "LM_SHARED_TAG",
+      sources: [
+        {
+          name: "partner1",
+          tokenEnv: "LM_PARTNER1_TOKEN",
+          familyAccountIdEnv: "LM_PARTNER1_FAMILY_ACCOUNT_ID",
+        },
+      ],
     };
     await writeFile(path, JSON.stringify({ ...base, sources: [] }));
     await assert.rejects(loadConfig(path, {}), /at least one source/);
@@ -68,7 +160,11 @@ describe("loadConfig", () => {
 
     await writeFile(path, JSON.stringify(base));
     await assert.rejects(
-      loadConfig(path, { LM_FAMILY_TOKEN: "family-secret" }),
+      loadConfig(path, {
+        LM_FAMILY_TOKEN: "family-secret",
+        LM_SHARED_TAG: "Shared",
+        LM_PARTNER1_FAMILY_ACCOUNT_ID: "123",
+      }),
       (error: unknown) => {
         const message = error instanceof Error ? error.message : String(error);
         assert.match(message, /missing or empty/);
@@ -76,6 +172,53 @@ describe("loadConfig", () => {
         return true;
       },
     );
+  });
+
+  test("resolves and validates shared tag and account IDs only from the provided env", async () => {
+    const directory = await temporaryDirectory();
+    const path = join(directory, "config.json");
+    const base = {
+      familyTokenEnv: "LM_FAMILY_TOKEN",
+      sharedTagEnv: "LM_SHARED_TAG",
+      sources: [
+        {
+          name: "partner1",
+          tokenEnv: "LM_PARTNER1_TOKEN",
+          familyAccountIdEnv: "LM_PARTNER1_FAMILY_ACCOUNT_ID",
+        },
+      ],
+    };
+    await writeFile(path, JSON.stringify(base));
+    const validEnv = {
+      LM_FAMILY_TOKEN: "family-secret",
+      LM_SHARED_TAG: "Shared",
+      LM_PARTNER1_TOKEN: "source-secret",
+      LM_PARTNER1_FAMILY_ACCOUNT_ID: "123",
+    };
+
+    for (const [key, value] of [
+      ["LM_FAMILY_TOKEN", "   "],
+      ["LM_SHARED_TAG", undefined],
+      ["LM_SHARED_TAG", "   "],
+      ["LM_PARTNER1_TOKEN", ""],
+      ["LM_PARTNER1_FAMILY_ACCOUNT_ID", undefined],
+      ["LM_PARTNER1_FAMILY_ACCOUNT_ID", "   "],
+      ["LM_PARTNER1_FAMILY_ACCOUNT_ID", "not-an-integer"],
+      ["LM_PARTNER1_FAMILY_ACCOUNT_ID", "1.5"],
+      ["LM_PARTNER1_FAMILY_ACCOUNT_ID", "0"],
+      ["LM_PARTNER1_FAMILY_ACCOUNT_ID", "-1"],
+      ["LM_PARTNER1_FAMILY_ACCOUNT_ID", "9007199254740992"],
+    ] as const) {
+      const env: Record<string, string | undefined> = { ...validEnv };
+      if (value === undefined) delete env[key];
+      else env[key] = value;
+      await assert.rejects(loadConfig(path, env), (error: unknown) => {
+        const message = error instanceof Error ? error.message : String(error);
+        assert.match(message, new RegExp(key));
+        assert.doesNotMatch(message, /family-secret|source-secret|not-an-integer|9007199254740992/);
+        return true;
+      });
+    }
   });
 });
 

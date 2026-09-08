@@ -27,31 +27,33 @@ You need Node.js 20 or newer. Open a terminal in the downloaded Budget Bridge fo
 ```sh
 npm install
 cp config.example.json config.json
+cp .env.example .env
 npm run build
 ```
 
 Create an [API key in Lunch Money](https://support.lunchmoney.app/miscellaneous/developer-api) for Family and for each participating private budget. Switch to the correct budget before creating each key.
 
-Enter the keys in your terminal, replacing the example text inside the quotes:
+Open `.env` and add the keys after the equals signs. The sharing tag defaults to `Shared`; change it there if you use another tag. Leave the account IDs blank for the moment.
 
-```sh
-export LM_FAMILY_TOKEN="your-family-budget-key"
-export LM_PARTNER1_TOKEN="your-private-budget-key"
-export LM_PARTNER2_TOKEN="your-partners-private-budget-key"
+```dotenv
+LM_FAMILY_TOKEN=your-family-budget-key
+LM_SHARED_TAG=Shared
+LM_PARTNER1_TOKEN=your-private-budget-key
+LM_PARTNER1_FAMILY_ACCOUNT_ID=
+LM_PARTNER2_TOKEN=your-partners-private-budget-key
+LM_PARTNER2_FAMILY_ACCOUNT_ID=
 ```
 
-If you are testing alone, skip the last line. Keep these keys private. You will need to enter them again when opening a new terminal.
+If you are testing alone, leave both `LM_PARTNER2_…` values blank. Keep `.env` private; Budget Bridge reads it automatically and it is ignored by Git.
 
-Next, find the account numbers for the **Paid by…** accounts in Family:
+Next, find the account numbers for the **Paid by…** accounts in Family. This is a one-time lookup; replace `YOUR_FAMILY_API_KEY` directly in this command because `curl` does not load `.env`:
 
 ```sh
 curl -s https://api.lunchmoney.dev/v2/manual_accounts \
-  -H "Authorization: Bearer $LM_FAMILY_TOKEN"
+  -H "Authorization: Bearer YOUR_FAMILY_API_KEY"
 ```
 
-In the result, find each account by name and note its `id`.
-
-Open `config.json` and replace each example `familyAccountId` with the matching account’s `id`. Keep the API keys out of this file.
+In the result, find each account by name and note its `id`. Put those numbers in `.env` as `LM_PARTNER1_FAMILY_ACCOUNT_ID` and, when configured, `LM_PARTNER2_FAMILY_ACCOUNT_ID`.
 
 **Testing alone?** Remove the entire `partner2` entry from `sources`, including the comma between the two entries. You can add it back when your partner is ready.
 
@@ -75,6 +77,14 @@ npm start
 
 Run `npm start` whenever you want to update Family. Changes are copied only when you run the tool.
 
+If you use a scheduled-job runner, give it absolute paths so it does not depend on a working directory. For example:
+
+```sh
+/usr/local/bin/node /absolute/path/to/budget-bridge/dist/src/cli.js --config /absolute/path/to/budget-bridge/config.json --state /absolute/path/to/budget-bridge/.lmbridge-state.json
+```
+
+Use that exact same `--state` path for manual and scheduled runs. The shared state file also ensures overlapping real runs use the same lock.
+
 - **Share an expense:** add the `Shared` tag in your private budget.
 - **Correct an expense:** edit the original in your private budget. Edits to the Family copy may be overwritten.
 - **Stop sharing an expense:** remove the tag. The next run permanently deletes its Family copy.
@@ -91,7 +101,7 @@ It is also useful to run this occasionally to check all shared expenses.
 
 ## If something goes wrong
 
-- **A key is missing:** enter the keys again in your terminal. Only include partners in `config.json` whose keys are available.
+- **A `.env` value is missing:** check the `.env` beside `config.json`. Family and every partner included in `config.json` need nonblank values.
 - **A category conflicts:** follow the error message to rename or move the category in Family, then retry.
 - **Another run is active:** wait for it to finish, then retry.
 - **A run was interrupted:** run the same command again.

@@ -1,16 +1,16 @@
 {
   "familyTokenEnv": "LM_FAMILY_TOKEN",
-  "sharedTag": "Shared",
+  "sharedTagEnv": "LM_SHARED_TAG",
   "sources": [
     {
       "name": "partner1",
       "tokenEnv": "LM_PARTNER1_TOKEN",
-      "familyAccountId": 123456
+      "familyAccountIdEnv": "LM_PARTNER1_FAMILY_ACCOUNT_ID"
     },
     {
       "name": "partner2",
       "tokenEnv": "LM_PARTNER2_TOKEN",
-      "familyAccountId": 789012
+      "familyAccountIdEnv": "LM_PARTNER2_FAMILY_ACCOUNT_ID"
     }
   ]
 }
