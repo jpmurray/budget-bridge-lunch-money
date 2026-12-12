@@ -289,6 +289,51 @@ test("updates a changed transaction and removes a tag incrementally", async () =
   assert.deepEqual(third.state.sources["10"]?.links, {});
 });
 
+test("a large incremental change scans Family without expanding reconciliation", async () => {
+  const source = new FakeApi(10);
+  source.transactionsData = Array.from({ length: 11 }, (_, index) => tx(index + 1));
+  const family = new FakeApi(99);
+  const sources = [{ config: config(50), api: source }];
+  const first = await syncAll(family, sources, initialState(), {
+    now: new Date("2026-01-03T00:00:00Z"),
+  });
+  const links = first.state.sources["10"]?.links;
+  assert.ok(links);
+  assert.equal(Object.keys(links).length, 11);
+  const foreign = family.transactionsData.find(
+    (item) => item.id === links["lmbridge:10:2"]?.familyId,
+  );
+  assert.ok(foreign);
+  foreign.external_id = "lmbridge:20:2";
+  const unrelated = tx(2000, { external_id: "lmbridge:10:99", manual_account_id: 50 });
+  family.transactionsData.push(unrelated);
+
+  source.transactionsData = source.transactionsData.map((item) =>
+    item.id <= 10
+      ? {
+          ...item,
+          amount: "13.00",
+          tag_ids: item.id === 1 ? [] : item.tag_ids,
+          updated_at: "2026-01-03T00:00:00Z",
+        }
+      : item,
+  );
+  const second = await syncAll(family, sources, first.state, {
+    now: new Date("2026-01-04T00:00:00Z"),
+  });
+  const query = { manual_account_id: 50, include_group_children: true };
+  assert.deepEqual(family.transactionCalls, [query, query]);
+  assert.deepEqual(family.transactionLookups, []);
+  assert.equal(source.transactionCalls[1]?.updated_since, first.state.sources["10"]?.cursor);
+  assert.equal(second.stats.created, 1);
+  assert.equal(second.stats.updated, 8);
+  assert.deepEqual(family.deleted, [links["lmbridge:10:1"]?.familyId]);
+  assert.ok(family.transactionsData.includes(foreign));
+  assert.ok(family.transactionsData.includes(unrelated));
+  assert.notEqual(second.state.sources["10"]?.links["lmbridge:10:2"]?.familyId, foreign.id);
+  assert.deepEqual(second.state.sources["10"]?.links["lmbridge:10:11"], links["lmbridge:10:11"]);
+});
+
 test("full run removes a family copy whose source transaction disappeared", async () => {
   const source = new FakeApi(10);
   source.transactionsData = [tx(7)];

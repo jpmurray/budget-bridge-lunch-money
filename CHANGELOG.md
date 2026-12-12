@@ -24,6 +24,8 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
+- Use a paginated payer-account scan for large incremental runs when fewer requests are expected. Only touched links participate in incremental reconciliation.
+- Separate source transaction loading, category planning and reconciliation. Share transaction reporting between previews and real runs.
 - Renamed the project and executable to Lunch Money Budget Bridge and `lmbridge`.
 - Use neutral partner labels and match the configured sharing tag case-insensitively.
 - Preserve individual line items when copying split and grouped expenses.
