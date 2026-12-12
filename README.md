@@ -101,7 +101,7 @@ curl -s https://api.lunchmoney.dev/v2/manual_accounts \
   -H "Authorization: Bearer YOUR_FAMILY_API_KEY"
 ```
 
-Find each **Paid by...** account in the result and copy its `id` into `.env`:
+Find each **Paid by...** account in the result and copy its `id` into `.env`. Each participating partner needs a different account ID.
 
 ```dotenv
 LM_PARTNER1_FAMILY_ACCOUNT_ID=123456
@@ -172,6 +172,18 @@ Adjust those paths for your computer.
 
 **Always use the exact same state path for manual and scheduled runs.** The state file remembers sync progress and ensures overlapping real runs share the same lock. This project provides the command only; it does not create or configure a scheduled job.
 
+## Recovering state or removing a partner
+
+Pause scheduled runs while changing the setup.
+
+**If the state file is lost**, restore a trusted backup if available. Check the Family budget, payer accounts and sharing tag first. Without saved state, the bridge cannot detect a change of destination. Preview a full audit with `npm start -- --full --dry-run`. Use the same `--env` and `--state` paths as your scheduled run if you use custom paths.
+
+The audit matches existing copies by their bridge IDs in each configured payer account. It also proposes permanent deletion of copies whose originals are gone or no longer shared. Review the planned deletions before running `npm start -- --full` to rebuild the links. Keep any older state file until you have verified the result.
+
+**To stop syncing Partner 2**, clear both Partner 2 settings. Existing Family copies and saved links remain. Even a full audit skips an unconfigured partner.
+
+To remove those copies too, keep Partner 2 configured while they remove the sharing tag from their originals, including split or group parents. Preview a full audit, check the planned changes for both partners, then run it and verify the result before clearing the settings. Partner 1 is required.
+
 ## Command reference
 
 Run options after `npm start --`:
@@ -193,7 +205,7 @@ Verbose output can include payees and amounts, so treat those logs as private fi
 - **A value is missing or invalid:** check that Family and Partner 1 have nonblank API keys and positive numeric account IDs. If Partner 2 is participating, both Partner 2 values are required.
 - **A category conflicts:** follow the error message to rename or move the category in Family, then try again.
 - **Another run is active:** wait for it to finish, then retry.
-- **A run was interrupted:** run the same command again. Saved checkpoints let it continue safely.
+- **A run was interrupted:** run the same command again. If a run stopped while creating copies, the next run automatically audits that partner's full history. This can also remove copies of permanently deleted originals. Use `--dry-run` first to preview the changes.
 - **The Family budget or a payer account changed:** Budget Bridge stops before writing to the new destination. Restore the previous setting to continue, or start again with a separate state file.
 
 Keep `.env` secret and keep `.lmbridge-state.json` so Budget Bridge can remember its progress.

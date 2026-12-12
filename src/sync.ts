@@ -750,16 +750,19 @@ export async function syncAll(
     const prefix = externalIdPrefix(accountId);
     const familyByExternal = new Map<string, Transaction>();
     const familyById = new Map<Id, Transaction>();
-    for (const transaction of familyTransactions)
+    for (const transaction of familyTransactions) {
       if (
-        transaction.manual_account_id === source.config.familyAccountId &&
-        typeof transaction.external_id === "string" &&
-        transaction.external_id.startsWith(prefix)
+        transaction.manual_account_id !== source.config.familyAccountId ||
+        typeof transaction.external_id !== "string" ||
+        !transaction.external_id.startsWith(prefix)
       )
-        familyByExternal.set(transaction.external_id, transaction);
-    for (const transaction of familyTransactions)
-      if (transaction.manual_account_id === source.config.familyAccountId)
-        familyById.set(transaction.id, transaction);
+        continue;
+      const suffix = transaction.external_id.slice(prefix.length);
+      const itemId = Number(suffix);
+      if (!Number.isSafeInteger(itemId) || itemId <= 0 || String(itemId) !== suffix) continue;
+      familyByExternal.set(transaction.external_id, transaction);
+      familyById.set(transaction.id, transaction);
+    }
     const usedCategoryIds = new Set<Id>();
     for (const item of desired.values())
       if (item.transaction.category_id != null) usedCategoryIds.add(item.transaction.category_id);
@@ -866,6 +869,12 @@ export async function syncAll(
     for (const plan of transactionPlan.updates)
       plan.write.category_id =
         plan.write.category_id == null ? null : resolveId(plan.write.category_id);
+    if (transactionPlan.creates.length > 0) {
+      // A create may succeed before its link is saved. Force a full scan on
+      // retry so it can also find copies whose source transactions lost the tag.
+      delete prior.cursor;
+      await checkpoint();
+    }
     await executeTransactionPlan(
       family,
       source.config.name,

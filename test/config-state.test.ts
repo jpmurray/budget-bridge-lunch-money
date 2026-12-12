@@ -104,6 +104,30 @@ describe("loadConfig", () => {
     );
   });
 
+  test("rejects duplicate payer account IDs after normalization", () => {
+    for (const partner2AccountId of ["123", " 00123 "]) {
+      assert.throws(
+        () =>
+          loadConfig({
+            LM_FAMILY_TOKEN: "family-secret",
+            LM_SHARED_TAG: "Shared",
+            LM_PARTNER1_TOKEN: "source-secret",
+            LM_PARTNER1_FAMILY_ACCOUNT_ID: "123",
+            LM_PARTNER2_TOKEN: "source-two-secret",
+            LM_PARTNER2_FAMILY_ACCOUNT_ID: partner2AccountId,
+          }),
+        (error: unknown) => {
+          const message = error instanceof Error ? error.message : String(error);
+          assert.match(message, /LM_PARTNER1_FAMILY_ACCOUNT_ID/);
+          assert.match(message, /LM_PARTNER2_FAMILY_ACCOUNT_ID/);
+          assert.match(message, /distinct payer accounts/);
+          assert.doesNotMatch(message, /secret|123/);
+          return true;
+        },
+      );
+    }
+  });
+
   test("omits partner2 when both optional variables are absent or blank", () => {
     const base = {
       LM_FAMILY_TOKEN: "family-secret",

@@ -31,6 +31,9 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- Reject duplicate payer account IDs before connecting to Lunch Money.
+- Ignore malformed or foreign bridge IDs when reconciling Family copies.
+- Save recovery state before creating transactions so a retry can remove copies unshared after an interruption.
 - Prevent updates, deletions, or adoption when a linked Family transaction no longer belongs to the configured source account.
 - Preserve links correctly when source transactions are regrouped or ungrouped, including cleanup of children that inherited the sharing tag.
 - Hydrate changed split and group children without requiring a broad Family scan.

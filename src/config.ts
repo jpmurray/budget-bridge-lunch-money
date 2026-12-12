@@ -40,9 +40,8 @@ const source = (
 
 /** Build the bridge configuration exclusively from one explicitly parsed environment file. */
 export function loadConfig(env: Environment): Config {
-  const sources: SourceConfig[] = [
-    source(env, "partner1", "LM_PARTNER1_TOKEN", "LM_PARTNER1_FAMILY_ACCOUNT_ID"),
-  ];
+  const partner1 = source(env, "partner1", "LM_PARTNER1_TOKEN", "LM_PARTNER1_FAMILY_ACCOUNT_ID");
+  const sources: SourceConfig[] = [partner1];
 
   const partner2Token = hasEnvironmentValue(env, "LM_PARTNER2_TOKEN");
   const partner2AccountId = hasEnvironmentValue(env, "LM_PARTNER2_FAMILY_ACCOUNT_ID");
@@ -51,7 +50,13 @@ export function loadConfig(env: Environment): Config {
     throw configError(`environment variable '${missingKey}' is missing or empty`);
   }
   if (partner2Token && partner2AccountId) {
-    sources.push(source(env, "partner2", "LM_PARTNER2_TOKEN", "LM_PARTNER2_FAMILY_ACCOUNT_ID"));
+    const partner2 = source(env, "partner2", "LM_PARTNER2_TOKEN", "LM_PARTNER2_FAMILY_ACCOUNT_ID");
+    if (partner1.familyAccountId === partner2.familyAccountId) {
+      throw configError(
+        "environment variables 'LM_PARTNER1_FAMILY_ACCOUNT_ID' and 'LM_PARTNER2_FAMILY_ACCOUNT_ID' must identify distinct payer accounts",
+      );
+    }
+    sources.push(partner2);
   }
 
   return {

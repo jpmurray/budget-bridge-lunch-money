@@ -277,6 +277,40 @@ test("full run removes a family copy whose source transaction disappeared", asyn
   );
 });
 
+test("full run only deletes unlinked Family orphans with canonical IDs for this source", async () => {
+  const source = new FakeApi(10);
+  const family = new FakeApi(99);
+  const ignoredIds = [
+    "lmbridge:10:",
+    "lmbridge:10:0",
+    "lmbridge:10:-7",
+    "lmbridge:10:+7",
+    "lmbridge:10:07",
+    "lmbridge:10:7.0",
+    "lmbridge:10:7e0",
+    "lmbridge:10:0x7",
+    "lmbridge:10: 7",
+    "lmbridge:10:7\n",
+    "lmbridge:10:7:8",
+    "lmbridge:10:9007199254740992",
+    "lmbridge:100:7",
+    "user-owned",
+  ];
+  family.transactionsData = [
+    ...ignoredIds.map((id, index) => tx(100 + index, { external_id: id, manual_account_id: 50 })),
+    tx(700, { external_id: "lmbridge:10:7", manual_account_id: 51 }),
+    tx(701, { external_id: "lmbridge:10:7", manual_account_id: 50 }),
+    tx(702, { external_id: "lmbridge:10:9007199254740991", manual_account_id: 50 }),
+  ];
+
+  const result = await syncAll(family, [{ config: config(50), api: source }], initialState(), {
+    full: true,
+  });
+
+  assert.equal(result.stats.deleted, 2);
+  assert.deepEqual(family.deleted, [701, 702]);
+});
+
 test("full Family scans include grouped children so orphaned copies are removed", async () => {
   const source = new FakeApi(10);
   source.transactionsData = [tx(7)];
@@ -418,13 +452,16 @@ test("fresh and legacy partial checkpoints bind the destination without a cursor
       }),
       /injected create/,
     );
-    assert.equal(checkpoints.length, 1);
-    assert.deepEqual(checkpoints[0]?.sources["10"]?.binding, {
+    assert.equal(checkpoints.length, 2);
+    const binding = {
       familyBudgetId: 99,
       familyAccountId: 50,
       sharedTag: "Shared",
-    });
-    assert.equal(checkpoints[0]?.sources["10"]?.cursor, undefined);
+    };
+    assert.deepEqual(checkpoints[0]?.sources["10"], { binding, links: {} });
+    assert.deepEqual(checkpoints[1]?.sources["10"]?.binding, binding);
+    assert.equal(checkpoints[1]?.sources["10"]?.cursor, undefined);
+    assert.equal(Object.keys(checkpoints[1]?.sources["10"]?.links ?? {}).length, 100);
   }
 });
 
@@ -496,9 +533,14 @@ test("a failed tag migration retries fully or reverts without becoming increment
       }),
       /injected create/,
     );
-    assert.equal(checkpoints.length, 1);
-    assert.equal(checkpoints[0]?.sources["10"]?.binding?.sharedTag, "Shared");
-    assert.equal(checkpoints[0]?.sources["10"]?.cursor, undefined);
+    assert.equal(checkpoints.length, 2);
+    assert.deepEqual(checkpoints[0]?.sources["10"], {
+      binding: first.state.sources["10"]?.binding,
+      links: first.state.sources["10"]?.links,
+    });
+    assert.equal(checkpoints[1]?.sources["10"]?.binding?.sharedTag, "Shared");
+    assert.equal(checkpoints[1]?.sources["10"]?.cursor, undefined);
+    assert.equal(Object.keys(checkpoints[1]?.sources["10"]?.links ?? {}).length, 101);
 
     delete family.failCreateBatch;
     if (retryTag === "Shared") {
@@ -508,7 +550,7 @@ test("a failed tag migration retries fully or reverts without becoming increment
     const retry = await syncAll(
       family,
       [{ config: config(50), api: source }],
-      checkpoints[0] as SyncState,
+      checkpoints[1] as SyncState,
       { sharedTag: retryTag },
     );
     assert.equal(source.transactionCalls.at(-1)?.updated_since, undefined);
@@ -606,6 +648,35 @@ test("never deletes a linked Family transaction after ownership changes", async 
       assert.equal(family.deleted.length, 0);
       assert.equal(family.transactionsData.includes(target), true);
     }
+  }
+});
+
+test("malformed and foreign saved links cannot authorize Family deletions", async () => {
+  for (const full of [false, true]) {
+    const source = new FakeApi(10);
+    source.transactionsData = [tx(7, { tag_ids: [] })];
+    const family = new FakeApi(99);
+    const externalIds = ["lmbridge:10:07", "lmbridge:20:7", "user-owned"];
+    family.transactionsData = externalIds.map((id, index) =>
+      tx(700 + index, { external_id: id, manual_account_id: 50 }),
+    );
+    const state: SyncState = {
+      version: 1,
+      sources: {
+        "10": {
+          cursor: "2026-01-01T00:00:00Z",
+          binding: { familyBudgetId: 99, familyAccountId: 50, sharedTag: "Shared" },
+          links: Object.fromEntries(
+            externalIds.map((id, index) => [id, { familyId: 700 + index, rootId: 7 }]),
+          ),
+        },
+      },
+    };
+
+    const result = await syncAll(family, [{ config: config(50), api: source }], state, { full });
+
+    assert.equal(result.stats.deleted, 0);
+    assert.deepEqual(family.deleted, []);
   }
 });
 
@@ -1114,7 +1185,11 @@ test("never links or modifies an adopted transaction outside the configured acco
   assert.equal(family.updated.length, 0);
   assert.equal(foreign.amount, "99.00");
   assert.deepEqual(state.sources["10"]?.links, {});
-  assert.equal(checkpoints.length, 0);
+  assert.equal(checkpoints.length, 1);
+  assert.deepEqual(checkpoints[0]?.sources["10"], {
+    binding: state.sources["10"].binding,
+    links: {},
+  });
 });
 
 test("failed adopted reconciliation leaves the cursor and link retryable", async () => {
@@ -1151,12 +1226,78 @@ test("failed adopted reconciliation leaves the cursor and link retryable", async
     links: {},
     binding: { familyBudgetId: 99, familyAccountId: 50, sharedTag: "Shared" },
   });
-  assert.equal(checkpoints.length, 0);
+  assert.equal(checkpoints.length, 1);
+  assert.deepEqual(checkpoints[0]?.sources["10"], {
+    binding: state.sources["10"].binding,
+    links: {},
+  });
 
   delete family.failUpdateBatch;
-  const retry = await syncAll(family, [{ config: config(50), api: source }], state);
-  assert.equal(retry.stats.adopted, 1);
+  const retry = await syncAll(
+    family,
+    [{ config: config(50), api: source }],
+    checkpoints[0] as SyncState,
+  );
+  assert.equal(source.transactionCalls.at(-1)?.tag_id, 1);
+  assert.equal(retry.stats.updated, 1);
   assert.equal(retry.state.sources["10"]?.links["lmbridge:10:7"]?.familyId, 700);
+});
+
+test("retry removes a newly untagged copy when saving its new link failed", async () => {
+  const source = new FakeApi(10);
+  source.transactionsData = [tx(7)];
+  const family = new FakeApi(99);
+  const binding = { familyBudgetId: 99, familyAccountId: 50, sharedTag: "Shared" };
+  const cursor = "2026-01-01T00:00:00Z";
+  const state: SyncState = { version: 1, sources: { "10": { binding, cursor, links: {} } } };
+  let persisted = state;
+
+  await assert.rejects(
+    syncAll(family, [{ config: config(50), api: source }], state, {
+      onCheckpoint: async (snapshot) => {
+        if (family.created.length > 0) throw new Error("injected post-create save failure");
+        persisted = snapshot;
+      },
+    }),
+    /injected post-create save failure/,
+  );
+  assert.equal(source.transactionCalls[0]?.updated_since, cursor);
+  assert.equal(family.created.length, 1);
+  assert.deepEqual(persisted.sources["10"], { binding, links: {} });
+
+  source.transactionsData = [tx(7, { tag_ids: [], updated_at: "2026-01-03T00:00:00Z" })];
+  const retry = await syncAll(family, [{ config: config(50), api: source }], persisted);
+
+  assert.equal(source.transactionCalls.at(-1)?.tag_id, 1);
+  assert.equal(family.transactionCalls.at(-1)?.manual_account_id, 50);
+  assert.deepEqual(family.deleted, [family.transactionsData[0]?.id]);
+  assert.equal(retry.stats.created, 0);
+  assert.equal(retry.stats.deleted, 1);
+  assert.deepEqual(retry.state.sources["10"]?.links, {});
+  assert.ok(retry.state.sources["10"]?.cursor);
+});
+
+test("a failed pre-create save prevents Family transaction writes", async () => {
+  const source = new FakeApi(10);
+  source.transactionsData = [tx(7)];
+  const family = new FakeApi(99);
+
+  await assert.rejects(
+    syncAll(family, [{ config: config(50), api: source }], initialState(), {
+      onCheckpoint: async (snapshot) => {
+        assert.deepEqual(snapshot.sources["10"], {
+          binding: { familyBudgetId: 99, familyAccountId: 50, sharedTag: "Shared" },
+          links: {},
+        });
+        throw new Error("injected pre-create save failure");
+      },
+    }),
+    /injected pre-create save failure/,
+  );
+
+  assert.deepEqual(family.createBatchSizes, []);
+  assert.deepEqual(family.updateBatchSizes, []);
+  assert.deepEqual(family.deleteBatchSizes, []);
 });
 
 test("source checkpoint survives a later source failure", async () => {
@@ -1202,8 +1343,10 @@ test("failed mutation batches do not checkpoint unapplied links", async () => {
     }),
     /injected create/,
   );
-  assert.equal(checkpoints.length, 1);
-  assert.equal(Object.keys(checkpoints[0]?.sources["10"]?.links ?? {}).length, 100);
+  assert.equal(checkpoints.length, 2);
+  assert.deepEqual(checkpoints[0]?.sources["10"]?.links, {});
+  assert.equal(Object.keys(checkpoints[1]?.sources["10"]?.links ?? {}).length, 100);
+  assert.equal(checkpoints[1]?.sources["10"]?.links["lmbridge:10:101"], undefined);
 });
 
 test("failed delete batches retain links for unapplied work", async () => {
