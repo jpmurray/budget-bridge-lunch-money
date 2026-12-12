@@ -72,6 +72,11 @@ function fakeClient(overrides: Partial<LunchMoneyClientLike> = {}): LunchMoneyCl
         return { account_id: 123 };
       },
     },
+    manualAccounts: {
+      async getAll() {
+        return [];
+      },
+    },
     categories: {
       async getAll() {
         return [category(7)];
@@ -178,6 +183,31 @@ test("forwards categories, nested children, transactions, and tags", async () =>
     exclude_from_budget: false,
     exclude_from_totals: false,
   });
+});
+
+test("reads manual accounts from the SDK and keeps only payer account fields", async () => {
+  const account = {
+    id: 42,
+    name: "Paid by Jordan",
+    display_name: null,
+    status: "active" as const,
+    exclude_from_transactions: false,
+  };
+  let calls = 0;
+  const api = new LunchMoneyClientAdapter(
+    "unused",
+    fakeClient({
+      manualAccounts: {
+        async getAll() {
+          calls += 1;
+          return [{ ...account, balance: "123.45" }];
+        },
+      },
+    }),
+  );
+
+  assert.deepEqual(await api.manualAccounts(), [account]);
+  assert.equal(calls, 1);
 });
 
 test("paginates transactions with the SDK page size and preserves filters", async () => {

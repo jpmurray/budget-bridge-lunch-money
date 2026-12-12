@@ -270,13 +270,14 @@ function writeFor(
   accountId: Id,
   familyAccountId: Id,
   categoryId: Id | null,
+  shareNotes: boolean,
 ): TransactionWrite {
   const write: TransactionWrite = {
     date: transaction.date,
     amount: amountKey(transaction.amount),
     currency: String(transaction.currency).toLowerCase() as TransactionWrite["currency"],
     payee: transaction.payee,
-    notes: transaction.notes ?? "",
+    notes: shareNotes ? (transaction.notes ?? "") : "",
     category_id: categoryId,
     manual_account_id: familyAccountId,
     external_id: externalId(accountId, transaction.id),
@@ -284,6 +285,9 @@ function writeFor(
   if (transaction.status === "reviewed" || transaction.status === "unreviewed")
     write.status = transaction.status;
   return write;
+}
+function clearsNotes(transaction: Transaction, shareNotes: boolean): boolean {
+  return !shareNotes && (transaction.notes ?? "") !== "";
 }
 function sameWrite(transaction: Transaction, write: TransactionWrite): boolean {
   return (
@@ -325,7 +329,7 @@ function chunk<T>(items: T[], size = 100): T[][] {
   return result;
 }
 type CreatePlan = { externalId: string; rootId: Id; write: TransactionWrite };
-type UpdatePlan = { externalId: string; rootId: Id; familyId: Id; write: TransactionWrite };
+type UpdatePlan = CreatePlan & { familyId: Id; notesCleared?: true };
 type DeletePlan = { externalId: string; familyId: Id };
 type DesiredTransactions = Map<string, { transaction: Transaction; rootId: Id }>;
 type TransactionPlan = {
@@ -345,6 +349,7 @@ function planTransactions(
   familyByExternal: Map<string, Transaction>,
   familyById: Map<Id, Transaction>,
   full: boolean,
+  shareNotes: boolean,
   stats: SyncStats,
 ): TransactionPlan {
   // Keep unconfirmed changes separate so a failed batch never reaches a checkpoint.
@@ -416,8 +421,9 @@ function planTransactions(
         item.transaction.category_id == null
           ? null
           : (categoryBySourceId.get(item.transaction.category_id) ?? null);
-      const write = writeFor(item.transaction, accountId, familyAccountId, categoryId);
+      const write = writeFor(item.transaction, accountId, familyAccountId, categoryId, shareNotes);
       const linked = workingLinks[id];
+      const linkedFamily = linked && familyById.get(linked.familyId);
       // Only an exact external ID in the configured account authorizes an
       // update. Never fall back to a saved family ID here.
       const existing = familyByExternal.get(id);
@@ -427,15 +433,23 @@ function planTransactions(
           links[id] = { familyId: existing.id, rootId };
           stats.unchanged += 1;
         } else {
-          updates.push({ externalId: id, rootId, familyId: existing.id, write });
+          updates.push({
+            externalId: id,
+            rootId,
+            familyId: existing.id,
+            write,
+            ...(clearsNotes(existing, shareNotes) ? { notesCleared: true } : {}),
+          });
         }
-      } else if (
-        linked &&
-        !full &&
-        isOwnedFamilyTransaction(familyById.get(linked.familyId), familyAccountId, id)
-      ) {
-        updates.push({ externalId: id, rootId, familyId: linked.familyId, write });
-        workingLinks[id] = { familyId: linked.familyId, rootId };
+      } else if (!full && isOwnedFamilyTransaction(linkedFamily, familyAccountId, id)) {
+        updates.push({
+          externalId: id,
+          rootId,
+          familyId: linkedFamily.id,
+          write,
+          ...(clearsNotes(linkedFamily, shareNotes) ? { notesCleared: true } : {}),
+        });
+        workingLinks[id] = { familyId: linkedFamily.id, rootId };
       } else {
         creates.push({ externalId: id, rootId, write });
       }
@@ -478,6 +492,7 @@ async function executeTransactionPlan(
   plan: TransactionPlan,
   links: Record<string, SyncLink>,
   stats: SyncStats,
+  shareNotes: boolean,
   report: (operation: SyncOperation) => void,
   checkpoint: () => Promise<void>,
 ): Promise<void> {
@@ -528,6 +543,11 @@ async function executeTransactionPlan(
     const staleAdoptions = verifiedAdoptions.filter(
       ({ transaction, item }) => !sameWrite(transaction, item.write),
     );
+    const adoptionsClearingNotes = new Set(
+      staleAdoptions
+        .filter(({ transaction }) => clearsNotes(transaction, shareNotes))
+        .map(({ item }) => item.externalId),
+    );
     if (staleAdoptions.length > 0)
       await family.updateTransactions(
         staleAdoptions.map(({ item, outcome }) => ({ id: outcome.familyId, write: item.write })),
@@ -548,6 +568,7 @@ async function executeTransactionPlan(
         date: item.write.date,
         payee: item.write.payee,
         amount: item.write.amount,
+        ...(adoptionsClearingNotes.has(item.externalId) ? { notesCleared: true } : {}),
       });
     }
     await checkpoint();
@@ -570,6 +591,7 @@ async function executeTransactionPlan(
         date: item.write.date,
         payee: item.write.payee,
         amount: item.write.amount,
+        ...(item.notesCleared ? { notesCleared: true } : {}),
       });
     }
     await checkpoint();
@@ -605,6 +627,7 @@ export async function syncAll(
   const stats = emptyStats();
   const now = options.now ?? new Date();
   const dryRun = options.dryRun === true;
+  const shareNotes = options.shareNotes ?? true;
   const [familyAccountId, ...accountIds] = await Promise.all([
     family.accountId(),
     ...sources.map((source) => source.api.accountId()),
@@ -651,33 +674,44 @@ export async function syncAll(
     nextState.sources[key] = prior;
     const tagName = options.sharedTag ?? "Shared";
     const normalizedTagName = tagName.toLocaleLowerCase();
-    const tag = (await source.api.tags()).find(
+    const matches = (await source.api.tags()).filter(
       (candidate) => candidate.name.toLocaleLowerCase() === normalizedTagName,
     );
+    const tag = matches[0];
+    const sourceLabel = `Source '${source.config.name}' (account ${accountId})`;
     if (!tag)
       throw new Error(
-        `Source '${source.config.name}' (account ${accountId}) is missing the '${tagName}' tag (capitalization does not matter)`,
+        `${sourceLabel} is missing the '${tagName}' tag (capitalization does not matter)`,
       );
-    const expectedBinding = {
+    if (matches.length > 1)
+      throw new Error(
+        `${sourceLabel} has ambiguous matches for the '${tagName}' tag. Rename the duplicates, then retry.`,
+      );
+    if (tag.archived_at != null)
+      throw new Error(
+        `${sourceLabel} has an archived '${tagName}' tag. Unarchive it or configure another tag, then retry.`,
+      );
+    const destinationBinding = {
       familyBudgetId: familyAccountId,
       familyAccountId: source.config.familyAccountId,
       sharedTag: tagName,
     };
-    const tagChanged =
+    const expectedBinding = { ...destinationBinding, sharedTagId: tag.id, shareNotes };
+    const bindingChanged =
       prior.binding !== undefined &&
-      prior.binding.sharedTag.toLocaleLowerCase() !== normalizedTagName;
+      (prior.binding.sharedTag.toLocaleLowerCase() !== normalizedTagName ||
+        prior.binding.sharedTagId !== tag.id ||
+        (prior.binding.shareNotes ?? true) !== shareNotes);
     const full =
-      options.full === true || prior.cursor === undefined || !prior.binding || tagChanged;
+      options.full === true || prior.cursor === undefined || !prior.binding || bindingChanged;
 
     // Keep destination identity in partial checkpoints so a retry cannot
-    // silently redirect already-created copies. A legacy cursor is removed
-    // until this source completes, forcing every retry through a full scan.
+    // silently redirect already-created copies. Keep the previous settings
+    // until every mutation succeeds, and force a full scan on retry.
     if (prior.binding === undefined) {
-      prior.binding = expectedBinding;
+      prior.binding = destinationBinding;
       delete prior.cursor;
-    } else if (tagChanged) {
-      // The old tag remains authoritative until all mutations for the new tag
-      // succeed; this is what makes a failed tag migration restart as full.
+    } else if (bindingChanged) {
       delete prior.cursor;
     }
     const filters: TransactionFilters = full
@@ -787,6 +821,7 @@ export async function syncAll(
       familyByExternal,
       familyById,
       full,
+      shareNotes,
       stats,
     );
     if (dryRun) {
@@ -836,6 +871,7 @@ export async function syncAll(
           date: plan.write.date,
           payee: plan.write.payee,
           amount: plan.write.amount,
+          ...(plan.notesCleared ? { notesCleared: true } : {}),
         });
       }
       for (const plan of transactionPlan.deletes) {
@@ -848,6 +884,18 @@ export async function syncAll(
         });
       }
       continue;
+    }
+    if (
+      transactionPlan.creates.length > 0 ||
+      (bindingChanged &&
+        (categoryResolution.creates.length > 0 ||
+          transactionPlan.updates.length > 0 ||
+          transactionPlan.deletes.length > 0))
+    ) {
+      // A write can succeed before its checkpoint. Force a full retry even
+      // if the failed run's settings are reverted.
+      delete prior.cursor;
+      await checkpoint();
     }
     const virtualToReal = new Map<Id, Id>();
     for (const category of categoryResolution.creates) {
@@ -869,18 +917,13 @@ export async function syncAll(
     for (const plan of transactionPlan.updates)
       plan.write.category_id =
         plan.write.category_id == null ? null : resolveId(plan.write.category_id);
-    if (transactionPlan.creates.length > 0) {
-      // A create may succeed before its link is saved. Force a full scan on
-      // retry so it can also find copies whose source transactions lost the tag.
-      delete prior.cursor;
-      await checkpoint();
-    }
     await executeTransactionPlan(
       family,
       source.config.name,
       transactionPlan,
       links,
       stats,
+      shareNotes,
       report,
       checkpoint,
     );

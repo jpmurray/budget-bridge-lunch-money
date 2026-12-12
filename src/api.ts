@@ -19,15 +19,18 @@ import type {
   CreateOutcome,
   Id,
   LunchMoneyApi,
+  ManualAccount,
   Transaction,
   TransactionFilters,
   TransactionUpdate,
   TransactionWrite,
 } from "./types.js";
+import { TRANSACTION_PAGE_SIZE } from "./types.js";
 
 /** The small structural surface of the generated client used by this app. */
 export interface LunchMoneyClientLike {
   user: { getMe(): Promise<Pick<User, "account_id">> };
+  manualAccounts: { getAll(): Promise<ManualAccount[]> };
   categories: {
     getAll(params?: GetAllCategoriesParams): Promise<Category[]>;
     create(data: CreateCategoryBody): Promise<Category>;
@@ -66,7 +69,6 @@ export interface RetryingFetchOptions {
   now?: () => number;
 }
 
-const TRANSACTION_PAGE_SIZE = 2_000;
 const DEFAULT_MAX_RETRIES = 3;
 const DEFAULT_BASE_DELAY_MS = 100;
 const DEFAULT_TIMEOUT_MS = 30_000;
@@ -385,6 +387,18 @@ export class LunchMoneyClientAdapter implements LunchMoneyApi {
 
   async accountId(): Promise<Id> {
     return (await this.client.user.getMe()).account_id;
+  }
+
+  async manualAccounts(): Promise<ManualAccount[]> {
+    return (await this.client.manualAccounts.getAll()).map(
+      ({ id, name, display_name, status, exclude_from_transactions }) => ({
+        id,
+        name,
+        display_name,
+        status,
+        exclude_from_transactions,
+      }),
+    );
   }
 
   async categories(): Promise<Category[]> {

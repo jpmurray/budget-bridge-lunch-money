@@ -3,7 +3,7 @@
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { LunchMoneyClientAdapter } from "./api.js";
-import { loadConfig } from "./config.js";
+import { loadConfig, loadFamilyToken } from "./config.js";
 import { loadEnvironment } from "./env.js";
 import { acquireStateLock } from "./lock.js";
 import { loadState, saveState } from "./state.js";
@@ -11,6 +11,7 @@ import { syncAll } from "./sync.js";
 import type {
   Config,
   LunchMoneyApi,
+  ManualAccount,
   SourceConfig,
   SyncOperation,
   SyncOptions,
@@ -24,6 +25,7 @@ export interface CliOptions {
   full: boolean;
   dryRun: boolean;
   verbose: boolean;
+  listAccounts: boolean;
   help: boolean;
 }
 
@@ -33,12 +35,13 @@ Copies Shared-tagged transactions from private Lunch Money budgets into Family.
 Normal runs use the saved update cursor; --full performs a complete audit.
 
 Options:
-  --env PATH     Read environment variables from PATH (default: .env)
-  --state PATH   Read and write sync state at PATH (default: .lmbridge-state.json)
-  --full         Reconcile all source transactions, including permanent deletes
-  --dry-run, -n  Print planned operations without changing Family or state
-  --verbose, -v  Print operation details (real runs only)
-  --help, -h     Show this help
+  --env PATH       Read environment variables from PATH (default: .env)
+  --state PATH     Read and write sync state at PATH (default: .lmbridge-state.json)
+  --full           Reconcile all source transactions, including permanent deletes
+  --dry-run, -n    Print planned operations without changing Family or state
+  --verbose, -v    Print operation details (real runs only)
+  --list-accounts  List Family manual account IDs and availability
+  --help, -h       Show this help
 `;
 
 /** Parse command-line arguments without doing I/O or terminating the process. */
@@ -48,6 +51,7 @@ export function parseArguments(argv: string[]): CliOptions {
   let full = false;
   let dryRun = false;
   let verbose = false;
+  let listAccounts = false;
   let help = false;
 
   for (let index = 0; index < argv.length; index += 1) {
@@ -68,6 +72,9 @@ export function parseArguments(argv: string[]): CliOptions {
       case "-v":
         verbose = true;
         break;
+      case "--list-accounts":
+        listAccounts = true;
+        break;
       case "--env":
       case "--state": {
         const value = argv[index + 1];
@@ -82,14 +89,14 @@ export function parseArguments(argv: string[]): CliOptions {
     }
   }
 
-  return { env: resolve(env), state: resolve(state), full, dryRun, verbose, help };
+  return { env: resolve(env), state: resolve(state), full, dryRun, verbose, listAccounts, help };
 }
 
 function displayValue(value: unknown): string {
   return (
     String(value)
       // biome-ignore lint/suspicious/noControlCharactersInRegex: Terminal output must strip control characters.
-      .replace(/[\u0000-\u001f\u007f]/g, " ")
+      .replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, " ")
       .replace(/\s+/g, " ")
       .trim()
       .slice(0, 300)
@@ -98,6 +105,27 @@ function displayValue(value: unknown): string {
 
 function quoted(value: unknown): string {
   return JSON.stringify(displayValue(value));
+}
+
+function formatManualAccount(account: ManualAccount): string {
+  const name = displayValue(account.display_name ?? "") || displayValue(account.name);
+  const disabled = account.status !== "active" || account.exclude_from_transactions !== false;
+  return `id=${displayValue(account.id)} name=${JSON.stringify(name)} status=${displayValue(account.status)} disabled=${disabled}`;
+}
+
+function validatePayerAccounts(accounts: ManualAccount[], sources: SourceConfig[]): void {
+  const accountsById = new Map(accounts.map((account) => [account.id, account]));
+  const hint =
+    "Run --list-accounts to find an active Family manual account with transactions enabled.";
+  for (const source of sources) {
+    const account = accountsById.get(source.familyAccountId);
+    const payer = `Family payer account ${source.familyAccountId} for ${displayValue(source.name)}`;
+    if (!account) throw new Error(`${payer} was not found. ${hint}`);
+    if (account.status !== "active") throw new Error(`${payer} is not active. ${hint}`);
+    if (account.exclude_from_transactions !== false) {
+      throw new Error(`${payer} is excluded from transactions. ${hint}`);
+    }
+  }
 }
 
 /** Render one operation without exposing credentials or noisy object dumps. */
@@ -112,6 +140,7 @@ export function formatOperation(operation: SyncOperation): string {
   if (operation.date !== undefined) fields.push(`date=${quoted(operation.date)}`);
   if (operation.payee !== undefined) fields.push(`payee=${quoted(operation.payee)}`);
   if (operation.amount !== undefined) fields.push(`amount=${quoted(operation.amount)}`);
+  if (operation.notesCleared) fields.push("notes=cleared");
   return `${source} ${operation.kind} ${fields.join(" ")}`;
 }
 
@@ -160,11 +189,18 @@ export async function runCli(
   }
 
   const deps = { ...dependencies, ...injected };
+  if (options.listAccounts) {
+    const family = deps.createApi(loadFamilyToken(await loadEnvironment(options.env)));
+    for (const account of await family.manualAccounts()) console.log(formatManualAccount(account));
+    return;
+  }
+
   const config = await deps.loadConfig(options.env);
   const releaseStateLock = options.dryRun ? undefined : await deps.acquireStateLock(options.state);
   try {
     const state = await deps.loadState(options.state);
     const family = deps.createApi(config.familyToken);
+    validatePayerAccounts(await family.manualAccounts(), config.sources);
     const sources = config.sources.map((source) => ({
       config: source,
       api: deps.createApi(source.token),
@@ -173,6 +209,7 @@ export async function runCli(
       full: options.full,
       dryRun: options.dryRun,
       sharedTag: config.sharedTag,
+      shareNotes: config.shareNotes ?? true,
       onOperation: (operation) => {
         if (options.dryRun) console.log(`PLAN ${formatOperation(operation)}`);
         else if (options.verbose) console.log(formatOperation(operation));

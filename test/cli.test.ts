@@ -13,7 +13,7 @@ import {
   parseArguments,
   runCli,
 } from "../src/cli.js";
-import type { Config, LunchMoneyApi, SyncState, SyncStats } from "../src/types.js";
+import type { Config, LunchMoneyApi, ManualAccount, SyncState, SyncStats } from "../src/types.js";
 
 const temporaryDirectories: string[] = [];
 
@@ -31,6 +31,20 @@ async function temporaryDirectory(): Promise<string> {
   return directory;
 }
 
+function payerAccount(id: number): ManualAccount {
+  return {
+    id,
+    name: `Payer ${id}`,
+    display_name: null,
+    status: "active",
+    exclude_from_transactions: false,
+  };
+}
+
+function apiWithPayerAccount(): LunchMoneyApi {
+  return { manualAccounts: async () => [payerAccount(7)] } as LunchMoneyApi;
+}
+
 test("parses default and custom env paths with all switches", () => {
   assert.deepEqual(parseArguments([]), {
     env: resolve(".env"),
@@ -38,6 +52,7 @@ test("parses default and custom env paths with all switches", () => {
     full: false,
     dryRun: false,
     verbose: false,
+    listAccounts: false,
     help: false,
   });
   assert.deepEqual(
@@ -49,6 +64,7 @@ test("parses default and custom env paths with all switches", () => {
       "--full",
       "-n",
       "-v",
+      "--list-accounts",
       "-h",
     ]),
     {
@@ -57,6 +73,7 @@ test("parses default and custom env paths with all switches", () => {
       full: true,
       dryRun: true,
       verbose: true,
+      listAccounts: true,
       help: true,
     },
   );
@@ -97,14 +114,15 @@ test("dry-run prints operations and never checkpoints or saves state", async () 
     const config: Config = {
       familyToken: "family-secret",
       sharedTag: "Shared",
+      shareNotes: false,
       sources: [{ name: "partner1", token: "source-secret", familyAccountId: 7 }],
     };
     let saves = 0;
     let callbackWasSet = true;
     const stats: SyncStats = {
-      created: 1,
+      created: 0,
       adopted: 0,
-      updated: 0,
+      updated: 1,
       deleted: 0,
       unchanged: 0,
       categories: 0,
@@ -118,24 +136,26 @@ test("dry-run prints operations and never checkpoints or saves state", async () 
       acquireStateLock: async () => {
         throw new Error("dry-run must not acquire a state lock");
       },
-      createApi: () => ({}) as LunchMoneyApi,
+      createApi: apiWithPayerAccount,
       syncAll: async (_family, _sources, _state, options) => {
         callbackWasSet = options.onCheckpoint !== undefined;
+        assert.equal(options.shareNotes, false);
         options.onOperation?.({
-          kind: "create",
+          kind: "update",
           source: "partner1",
           externalId: "lmbridge:10:7",
           date: "2026-01-02",
           payee: "Shop",
           amount: 2,
+          notesCleared: true,
         });
         return { state, stats };
       },
     });
     assert.equal(saves, 0);
     assert.equal(callbackWasSet, false);
-    assert.match(output[0] ?? "", /^PLAN partner1 create /);
-    assert.match(output.at(-1) ?? "", /^Dry run: 1 created/);
+    assert.match(output[0] ?? "", /^PLAN partner1 update .* notes=cleared$/);
+    assert.match(output.at(-1) ?? "", /^Dry run: 0 created, 0 adopted, 1 updated/);
   } finally {
     console.log = originalLog;
   }
@@ -157,6 +177,113 @@ test("help does not load configuration or acquire a state lock", async () => {
     assert.match(output[0] ?? "", /Usage: lmbridge/);
   } finally {
     console.log = originalLog;
+  }
+});
+
+test("lists only sanitized Family account details using a Family-only dotenv file", async (t) => {
+  const directory = await temporaryDirectory();
+  const envPath = join(directory, "family.env");
+  await writeFile(envPath, "LM_FAMILY_TOKEN=family-from-file\n");
+  const log = t.mock.method(console, "log", () => {});
+  const accounts = [
+    { ...payerAccount(7), display_name: "Paid\nby \u009b\u202eAlex", balance: "123.45" },
+    { ...payerAccount(8), status: "closed" as const },
+    { ...payerAccount(9), exclude_from_transactions: true },
+  ];
+  let reads = 0;
+  const unexpected = async () => {
+    throw new Error("account listing must not load sync configuration, lock, read, write, or sync");
+  };
+
+  await runCli(["--list-accounts", "--env", envPath], {
+    loadConfig: unexpected,
+    acquireStateLock: unexpected,
+    loadState: unexpected,
+    saveState: unexpected,
+    syncAll: unexpected,
+    createApi: (token) => {
+      assert.equal(token, "family-from-file");
+      return {
+        manualAccounts: async () => {
+          reads += 1;
+          return accounts;
+        },
+      } as LunchMoneyApi;
+    },
+  });
+
+  assert.equal(reads, 1);
+  assert.deepEqual(
+    log.mock.calls.map(({ arguments: args }) => args),
+    [
+      ['id=7 name="Paid by Alex" status=active disabled=false'],
+      ['id=8 name="Payer 8" status=closed disabled=true'],
+      ['id=9 name="Payer 9" status=active disabled=true'],
+    ],
+  );
+});
+
+test("an invalid second payer stops real and dry-run sync after one Family lookup", async () => {
+  const config: Config = {
+    familyToken: "family-secret",
+    sharedTag: "Shared",
+    sources: [
+      { name: "partner1", token: "source-one", familyAccountId: 7 },
+      { name: "partner2", token: "source-two", familyAccountId: 8 },
+    ],
+  };
+  const state: SyncState = { version: 1, sources: {} };
+  const invalidAccounts = [
+    { accounts: [payerAccount(7)], error: /was not found/ },
+    {
+      accounts: [payerAccount(7), { ...payerAccount(8), status: "closed" as const }],
+      error: /is not active/,
+    },
+    {
+      accounts: [payerAccount(7), { ...payerAccount(8), exclude_from_transactions: true }],
+      error: /is excluded from transactions/,
+    },
+  ];
+
+  for (const dryRun of [false, true]) {
+    for (const { accounts, error } of invalidAccounts) {
+      let locks = 0;
+      let releases = 0;
+      let reads = 0;
+      await assert.rejects(
+        runCli(dryRun ? ["--dry-run"] : [], {
+          loadConfig: async () => config,
+          acquireStateLock: async () => {
+            locks += 1;
+            return async () => {
+              releases += 1;
+            };
+          },
+          loadState: async () => state,
+          createApi: (token) => {
+            assert.equal(token, config.familyToken);
+            return {
+              manualAccounts: async () => {
+                reads += 1;
+                return accounts;
+              },
+            } as LunchMoneyApi;
+          },
+          syncAll: async () => assert.fail("sync must not start with an invalid payer"),
+          saveState: async () => assert.fail("state must not be saved with an invalid payer"),
+        }),
+        (failure: unknown) => {
+          assert.ok(failure instanceof Error);
+          assert.match(failure.message, /Family payer account 8 for partner2/);
+          assert.match(failure.message, error);
+          assert.match(failure.message, /--list-accounts/);
+          return true;
+        },
+      );
+      assert.equal(reads, 1);
+      assert.equal(locks, dryRun ? 0 : 1);
+      assert.equal(releases, locks);
+    }
   }
 });
 
@@ -196,9 +323,10 @@ test("absolute custom env path loads from another cwd and ignores shell values",
       loadState: async () => state,
       createApi: (token) => {
         createdTokens.push(token);
-        return {} as LunchMoneyApi;
+        return apiWithPayerAccount();
       },
       syncAll: async (_family, sources, _state, _options) => {
+        assert.equal(_options.shareNotes, true);
         received = {
           sharedTag: _options.sharedTag,
           sources: sources.map(({ config }) => config),
@@ -361,7 +489,7 @@ test("real runs persist progressive checkpoints but not a failed final state", a
         saved.push(savedState);
       },
       acquireStateLock: async () => async () => {},
-      createApi: () => ({}) as LunchMoneyApi,
+      createApi: apiWithPayerAccount,
       syncAll: async (_family, _sources, _state, options) => {
         await options.onCheckpoint?.(checkpointOne);
         await options.onCheckpoint?.(checkpointTwo);
@@ -399,7 +527,7 @@ test("real runs hold the state lock from before load through final save", async 
       events.push("load");
       return state;
     },
-    createApi: () => ({}) as LunchMoneyApi,
+    createApi: apiWithPayerAccount,
     syncAll: async () => {
       events.push("sync");
       return { state, stats };
@@ -461,7 +589,7 @@ test("real runs release the lock when loading, syncing, or saving fails", async 
           if (stage === "load") throw new Error("load failed");
           return state;
         },
-        createApi: () => ({}) as LunchMoneyApi,
+        createApi: apiWithPayerAccount,
         syncAll: async () => {
           if (stage === "sync") throw new Error("sync failed");
           return { state, stats };

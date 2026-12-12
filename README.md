@@ -35,7 +35,7 @@ For genuine privacy, each person should have access only to their own private bu
 
 In each participating private budget, create a tag named **Shared**.
 
-You can choose another name later by changing `LM_SHARED_TAG` in `.env`. Tag matching is not case-sensitive.
+You can choose another name later by changing `LM_SHARED_TAG` in `.env`. Each private budget needs exactly one matching tag, ignoring capitalization. The tag must be active.
 
 ### 2. Create the payer accounts
 
@@ -83,6 +83,7 @@ Open `.env` in a text editor and add the Family and Partner 1 API keys. Add Part
 ```dotenv
 LM_FAMILY_TOKEN=your-family-budget-key
 LM_SHARED_TAG=Shared
+LM_SHARE_NOTES=true
 LM_PARTNER1_TOKEN=your-private-budget-key
 LM_PARTNER1_FAMILY_ACCOUNT_ID=
 # Optional Partner 2 settings:
@@ -94,11 +95,10 @@ Keep this file private. Budget Bridge reads it automatically, and Git is configu
 
 ### 3. Find the payer account IDs
 
-Run this one-time lookup for the manual accounts in Family. Replace `YOUR_FAMILY_API_KEY` directly in the command—`curl` does not read `.env`.
+List the manual accounts in Family. Only `LM_FAMILY_TOKEN` needs to be filled in for this step.
 
 ```sh
-curl -s https://api.lunchmoney.dev/v2/manual_accounts \
-  -H "Authorization: Bearer YOUR_FAMILY_API_KEY"
+npm start -- --list-accounts
 ```
 
 Find each **Paid by...** account in the result and copy its `id` into `.env`. Each participating partner needs a different account ID.
@@ -150,6 +150,12 @@ Budget Bridge copies dates, amounts, currencies, payees, notes, categories, and 
 
 Attachments, recurring links, other tags, and pending transactions are not copied.
 
+### Keep notes private
+
+Set `LM_SHARE_NOTES=false` in `.env` to leave notes blank. This also **clears existing notes on synced Family copies**, including notes edited directly in Family. Private originals keep their notes. Preview with `npm start -- --dry-run` and look for `notes=cleared`. Omitting the setting or setting it to `true` copies notes from the originals.
+
+Changing this setting, replacing the sharing tag or upgrading from a state file without tag IDs triggers a full audit. Review planned deletions before syncing, since an audit also removes copies of permanently deleted originals.
+
 ### After permanently deleting an original
 
 Lunch Money does not provide deleted transactions in its normal change feed. After permanently deleting an original expense, run a full audit so Budget Bridge can remove its Family copy:
@@ -192,6 +198,7 @@ Run options after `npm start --`:
 | --- | --- |
 | `--dry-run` or `-n` | Preview changes without writing to Family or state. |
 | `--full` | Audit all shared expenses and find permanently deleted originals. |
+| `--list-accounts` | List Family manual accounts without reading or writing sync state. |
 | `--verbose` or `-v` | Show individual operations during a real run. |
 | `--env PATH` | Load settings from another `.env` file. |
 | `--state PATH` | Use another sync state file. |
@@ -203,6 +210,8 @@ Verbose output can include payees and amounts, so treat those logs as private fi
 
 - **Budget Bridge says `.env` is missing:** confirm `.env` is in the folder where you run Budget Bridge, or pass its path with `--env`.
 - **A value is missing or invalid:** check that Family and Partner 1 have nonblank API keys and positive numeric account IDs. If Partner 2 is participating, both Partner 2 values are required.
+- **A payer account is unavailable:** run `npm start -- --list-accounts`. Check that each payer has a distinct, active manual account with transaction tracking enabled.
+- **Invalid state:** keep the file and restore a trusted backup if available. If you need to rebuild, follow the recovery steps above with a separate state path.
 - **A category conflicts:** follow the error message to rename or move the category in Family, then try again.
 - **Another run is active:** wait for it to finish, then retry.
 - **A run was interrupted:** run the same command again. If a run stopped while creating copies, the next run automatically audits that partner's full history. This can also remove copies of permanently deleted originals. Use `--dry-run` first to preview the changes.

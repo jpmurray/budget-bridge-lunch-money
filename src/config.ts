@@ -38,6 +38,10 @@ const source = (
   familyAccountId: environmentAccountId(env, accountIdKey),
 });
 
+export function loadFamilyToken(env: Environment): string {
+  return requiredEnvironmentValue(env, "LM_FAMILY_TOKEN");
+}
+
 /** Build the bridge configuration exclusively from one explicitly parsed environment file. */
 export function loadConfig(env: Environment): Config {
   const partner1 = source(env, "partner1", "LM_PARTNER1_TOKEN", "LM_PARTNER1_FAMILY_ACCOUNT_ID");
@@ -59,9 +63,15 @@ export function loadConfig(env: Environment): Config {
     sources.push(partner2);
   }
 
+  const shareNotes = env.LM_SHARE_NOTES?.trim().toLowerCase();
+  if (shareNotes && shareNotes !== "true" && shareNotes !== "false") {
+    throw configError("environment variable 'LM_SHARE_NOTES' must be true or false");
+  }
+
   return {
-    familyToken: requiredEnvironmentValue(env, "LM_FAMILY_TOKEN"),
+    familyToken: loadFamilyToken(env),
     sharedTag: requiredEnvironmentValue(env, "LM_SHARED_TAG"),
     sources,
+    ...(shareNotes ? { shareNotes: shareNotes === "true" } : {}),
   };
 }

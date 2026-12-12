@@ -6,6 +6,9 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- List Family manual accounts with `--list-accounts` using only the Family token. Check payer availability before syncing.
+- Support `LM_SHARE_NOTES=false` to omit private notes and clear notes on existing Family copies. Previews flag affected updates.
+- Run type checks, formatting checks and tests on pull requests with Node.js 20 and 24.
 - One-way synchronization of tagged private-budget transactions into payer-specific manual accounts in a shared Family budget.
 - Incremental synchronization with saved cursors, plus full audits for permanently deleted source transactions.
 - Synchronization of dates, amounts, currencies, payees, notes, review status, categories, splits, and grouped transactions.
@@ -31,6 +34,8 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- Track sharing tag IDs and reconcile when a tag is recreated or note sharing changes. Reject archived or ambiguous sharing tags.
+- Reject invalid saved source IDs, mismatched transaction keys and malformed timestamps before contacting Lunch Money.
 - Reject duplicate payer account IDs before connecting to Lunch Money.
 - Ignore malformed or foreign bridge IDs when reconciling Family copies.
 - Save recovery state before creating transactions so a retry can remove copies unshared after an interruption.

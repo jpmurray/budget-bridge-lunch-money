@@ -3,11 +3,13 @@ import type {
   GetAllTransactionsParams,
   InsertTransaction,
   Category as OfficialCategory,
+  ManualAccount as OfficialManualAccount,
   Tag as OfficialTag,
   Transaction as OfficialTransaction,
 } from "@lunch-money/lunch-money-js-v2";
 
 export type Id = number;
+export const TRANSACTION_PAGE_SIZE = 2_000;
 
 export interface SourceConfig {
   name: string;
@@ -18,8 +20,14 @@ export interface SourceConfig {
 export interface Config {
   familyToken: string;
   sharedTag: string;
+  shareNotes?: boolean;
   sources: SourceConfig[];
 }
+
+export type ManualAccount = Pick<
+  OfficialManualAccount,
+  "id" | "name" | "display_name" | "status" | "exclude_from_transactions"
+>;
 
 export type Category = Pick<
   OfficialCategory,
@@ -80,6 +88,7 @@ export interface TransactionUpdate {
 
 export interface LunchMoneyApi {
   accountId(): Promise<Id>;
+  manualAccounts(): Promise<ManualAccount[]>;
   categories(): Promise<Category[]>;
   createCategory(category: CategoryWrite): Promise<Category>;
   tags(): Promise<SharedTag[]>;
@@ -109,6 +118,7 @@ export type SyncOperation =
       date?: string;
       payee?: string;
       amount?: string | number;
+      notesCleared?: boolean;
     };
 
 export interface SyncLink {
@@ -120,6 +130,8 @@ export interface SourceBinding {
   familyBudgetId: Id;
   familyAccountId: Id;
   sharedTag: string;
+  sharedTagId?: Id;
+  shareNotes?: boolean;
 }
 
 export interface SourceState {
@@ -138,6 +150,7 @@ export interface SyncOptions {
   dryRun?: boolean;
   now?: Date;
   sharedTag?: string;
+  shareNotes?: boolean;
   onOperation?: (operation: SyncOperation) => void;
   onCheckpoint?: (state: SyncState) => Promise<void>;
 }
